@@ -1,0 +1,12 @@
+# macOS / Xcode
+.DS_Store
+*.xcuserstate
+xcuserdata/
+DerivedData/
+build/
+
+# Secrets — never commit pairing material or tokens
+Config/*.local.xcconfig
+Config/local.env
+Config/muse-pairing.json
+*.env
