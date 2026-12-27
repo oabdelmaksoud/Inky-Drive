@@ -74,6 +74,11 @@ private func consumedSharedPNGs() -> UInt64
         clearWandFrames()
     }
 
+    func fenceWandInput() {
+        guard publishing, wandTimes != nil else { return }
+        clearWandFrames()
+    }
+
     @objc private func surfaceChanged(_ notification: Notification) { clearWandFrames() }
 
     private func clearWandFrames() {

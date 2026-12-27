@@ -151,6 +151,13 @@ struct MuseHome: View {
                             .frame(maxWidth: 340).padding(.bottom, 16)
                     }
                     if live.phase == .live, live.talk.style == .call { ReplyVolumeWarning() }
+                    #if DEBUG
+                    if live.orderedTrial {
+                        Text("Calculator test · five taps and result recall · stops automatically")
+                            .font(.caption).padding(.bottom, 6)
+                            .accessibilityIdentifier("inky.calculator.trial")
+                    }
+                    #endif
                     if live.phase == .live { sessionControls } else { primaryButton }
                     footer
                     Color.clear.frame(height: compact ? 12 : 30).accessibilityHidden(true)
@@ -431,7 +438,7 @@ struct MuseHome: View {
         let layout = textSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 4)) : AnyLayout(HStackLayout(spacing: 0))
         return VStack(spacing: 8) {
             #if DEBUG
-            if AppleAssistant.calculatorCheck, assistant == .apple, !allowsMuse, isListening,
+            if AppleAssistant.calculatorCheck, !live.orderedTrial, assistant == .apple, !allowsMuse, isListening,
                let apple = live.apple, !apple.isWorking {
                 Button("Test Calculator") { apple.checkOrderedTaps() }
                     .font(.headline).foregroundStyle(blue).frame(minHeight: 44)

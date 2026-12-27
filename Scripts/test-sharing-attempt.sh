@@ -80,7 +80,7 @@ for assistant in Assistant.allCases {
 SWIFT
 sed -n '/capture\.enableWandFrames(talk.times)/p' "$live" >> "$tmp/main.swift"
 cat >> "$tmp/main.swift" <<'SWIFT'
-    let enabled = assistant == .muse || assistant == .cloud
+    let enabled = assistant != .chatGPT
     precondition(capture.observesSurface == enabled && !capture.publishing)
     func update(_ capture: FrameSink?, _ phase: Phase, _ isPaused: Bool, _ recoveringPhone: Bool) {
 SWIFT
@@ -100,7 +100,7 @@ cat >> "$tmp/main.swift" <<'SWIFT'
         }
     }
 }
-print("Muse and cloud frame selection, pause invalidation, recovery and resume passed")
+print("Muse, on-device and cloud frame selection, pause invalidation, recovery and resume passed")
 SWIFT
 xcrun swiftc Examples/CellUseDemo/SharingAttempt.swift "$tmp/main.swift" -o "$tmp/test"
 "$tmp/test"

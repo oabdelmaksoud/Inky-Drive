@@ -218,6 +218,57 @@ enum MuseScreenReader {
         return symbols + verified
     }
 
+    /// Read only the result strip, never a keypad button or Island reply.
+    static func calculatorDisplay(in image: CGImage, seen: [MuseText], keys: [MuseText]) async -> String? {
+        guard CalculatorDisplay.isKeypad(keys), image.height > image.width, !Task.isCancelled else { return nil }
+        return await Task.detached(priority: .userInitiated) { () -> String? in
+            let region = CalculatorDisplay.region
+            let width = CGFloat(image.width), height = CGFloat(image.height)
+            let rect = region.applying(CGAffineTransform(scaleX: width, y: height)).integral
+            guard let strip = image.cropping(to: rect) else { return nil }
+            var pixels = [UInt8](repeating: 0, count: 80 * 16)
+            let drawn = pixels.withUnsafeMutableBytes { buffer -> Bool in
+                guard let context = CGContext(data: buffer.baseAddress, width: 80, height: 16,
+                    bitsPerComponent: 8, bytesPerRow: 80, space: CGColorSpaceCreateDeviceGray(),
+                    bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return false }
+                context.interpolationQuality = .high
+                context.draw(strip, in: CGRect(x: 0, y: 0, width: 80, height: 16))
+                return true
+            }
+            guard drawn else { return nil }
+            let ink = pixels.indices.filter { pixels[$0] > 115 }
+            guard let left = ink.map({ $0 % 80 }).min(), left > 0 else { return nil }
+            let firstInk = CGFloat(left) / 80
+            let line = seen.filter { region.contains($0.center) }
+            if let read = CalculatorDisplay.read(line, firstInk: firstInk) { return read }
+            guard line.count <= 1 else { return nil }
+            // Vision often omits a lone zero or calls it a letter. Require the
+            // actual zero shape and a blank remainder of the line in that case.
+            if left >= 64, line.isEmpty || ["o", "O"].contains(line.first?.text ?? "") {
+                let zero: [UInt16] = [0,0,0,0,0,896,1088,3168,2080,2080,3168,1088,896,0,0,0]
+                var rows = [UInt16](repeating: 0, count: 16)
+                for i in ink { rows[i / 80] |= 1 << (i % 80 - 64) }
+                if rows.indices.reduce(0, { $0 + (rows[$1] ^ zero[$1]).nonzeroBitCount }) <= 3 { return "0" }
+            }
+            guard line.isEmpty else { return nil }
+            let start = left >= 64 ? floor(width * 0.8) : 0
+            let crop = CGRect(x: start, y: rect.minY, width: width - start, height: rect.height)
+            guard let tile = image.cropping(to: crop) else { return nil }
+            let request = VNRecognizeTextRequest()
+            request.recognitionLevel = .fast
+            request.usesLanguageCorrection = false
+            request.recognitionLanguages = ["en-US"]
+            do { try perform(request, on: tile) } catch { return nil }
+            guard let items = request.results, items.count == 1,
+                  let text = items[0].topCandidates(1).first, text.confidence >= 0.5 else { return nil }
+            let b = items[0].boundingBox
+            let box = CGRect(x: (start + b.minX * crop.width) / width,
+                             y: (crop.minY + (1 - b.maxY) * crop.height) / height,
+                             width: b.width * crop.width / width, height: b.height * crop.height / height)
+            return CalculatorDisplay.read([MuseText(text.string, box)], firstInk: firstInk)
+        }.value
+    }
+
     private static func recognize(_ image: CGImage) throws -> [MuseText] {
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate

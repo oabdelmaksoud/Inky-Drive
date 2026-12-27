@@ -42,6 +42,7 @@ import UIKit
     private var taps = RepeatedTapGuard()
     var autonomy = ActionAutonomy.balanced
     var approve: (@MainActor (String, Bool, ContinuousClock.Instant) async throws -> Void)?
+    var fenceInput: (@MainActor () -> Void)?
     /// The page the next action is meant for: what Muse was last told, or in a plan the page after the last step.
     private var page: MuseGrid?
     /// What this command read for its reply. It becomes `page` only once the reply goes out.
@@ -286,11 +287,19 @@ import UIKit
              "approval_mode": autoApproveAll ? "Auto-approve all" : autonomy.rawValue])
     }
 
+    private func calculatorDisplay(_ look: Look) async -> String? {
+        guard onDevice, !look.calculatorKeys.isEmpty else { return nil }
+        let value = await MuseScreenReader.calculatorDisplay(in: look.frame.image, seen: look.seen, keys: look.calculatorKeys)
+        guard !Task.isCancelled, geometry(of: look.frame) != nil else { return nil }
+        return value
+    }
+
     private func screen(image: Bool, upload shouldUpload: Bool) async throws -> MuseReply {
         let look = try await look(forReply: true)
         told = look.grid
         var payload: [String: Any] = ["width": Int(look.coordinates.width), "height": Int(look.coordinates.height),
                                       "texts": look.coordinates.json(apple ? look.planningTexts : look.texts)]
+        if let value = await calculatorDisplay(look) { payload["calculator_display"] = value }
         if image || shouldUpload, let jpeg = await MuseScreenReader.jpeg(of: look.frame.image,
                                                                               size: CGSize(width: look.coordinates.width, height: look.coordinates.height)) {
             if image {
@@ -328,6 +337,7 @@ import UIKit
             else { times.add("unsettled screen", since: start) }
             told = look.grid
             var payload: [String: Any] = ["texts": look.coordinates.json(apple ? look.planningTexts : look.texts), "settled": settled]
+            if settled, let value = await calculatorDisplay(look) { payload["calculator_display"] = value }
             if let before, let now = look.grid { payload["screen_changed"] = now.change(from: before) > MuseGrid.still }
             return payload
         } catch let error as MuseCommandError {
@@ -348,6 +358,7 @@ import UIKit
 
     private func postActionFrame(since acted: Date, until deadline: ContinuousClock.Instant,
                                  reply: MuseSettling.ReplyWindow?) async throws -> (Bool, RemoteDisplayFrame) {
+        fenceInput?()
         let start = ContinuousClock.now
         defer { times.add("settling", since: start) }
         var check = MuseSettling(after: acted)
@@ -574,6 +585,11 @@ import UIKit
                 guard AppleWork.visibleCalculatorKeypad(look.planningTexts.map(\.text)),
                       found.count == 1, look.calculatorKeys.contains(found[0]) else {
                     throw MuseCommandError("Calculator keypad could not be verified.")
+                }
+                if ProcessInfo.processInfo.arguments.contains("--inky-ordered-trial"),
+                   times.steps["step tap"] == nil, await calculatorDisplay(look) != "0" {
+                    times.add("trial baseline unavailable", 0)
+                    throw MuseCommandError("The test requires a verified zero display.")
                 }
             }
             #endif

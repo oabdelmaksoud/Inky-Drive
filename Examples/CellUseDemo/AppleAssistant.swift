@@ -31,6 +31,7 @@ final class AppleAssistant: AssistantLink {
     private(set) var progress = ""
     private var check: (routine: InkyRoutine, index: Int, expires: ContinuousClock.Instant)?
     private var lastAnswer: String?
+    @ObservationIgnored private var summary = WandTaskSummary()
     @ObservationIgnored var onCommand: (@MainActor (MuseCommand, Double) async -> MuseReply)?
     @ObservationIgnored let times: MuseTimes
     @ObservationIgnored private var handlers: MuseMessageHandlers?
@@ -123,6 +124,7 @@ final class AppleAssistant: AssistantLink {
     var isWorking: Bool { working != nil || !requests.isEmpty }
 
     private func cancel(keepingCorrection: Bool = false) {
+        summary = WandTaskSummary()
         if !keepingCorrection { interruption = VoiceInterruption() }
         generation += 1
         requests = []
@@ -199,6 +201,16 @@ final class AppleAssistant: AssistantLink {
     }
 
     static let calculatorCheck = ProcessInfo.processInfo.arguments.contains("--inky-verify-calculator")
+
+    func checkCalculatorSequence(_ words: String) -> Bool {
+        guard Self.calculatorCheck, ProcessInfo.processInfo.arguments.contains("--inky-ordered-trial"),
+              !cloud, handlers != nil, state == .connected, onCommand != nil,
+              !isWorking, hearing == nil, !Task.isCancelled else { return false }
+        heard(words, wav: Data(), duringSpeaker: false)
+        guard isWorking else { return false }
+        times.add("calculator sequence submitted", 0)
+        return true
+    }
     #endif
 
     private func heard(_ words: String?, wav: Data, duringSpeaker: Bool) {
@@ -266,6 +278,7 @@ final class AppleAssistant: AssistantLink {
                 }
             } catch {
                 guard !Task.isCancelled, generation == current else { return }
+                summary = WandTaskSummary()
                 finish()
                 handlers?.failed(Self.explain(error))
             }
@@ -274,8 +287,13 @@ final class AppleAssistant: AssistantLink {
     }
 
     private func respond(to words: String, wav: Data) async throws -> AppleWork.Result {
+        if !cloud, let answer = summary.reply(to: words) {
+            times.add("task summary requested", 0)
+            return .said(answer)
+        }
         let library = InkyLibrary.shared
         var shortcut = WandShortcut.parse(words)
+        if shortcut != .repeatAnswer { summary = WandTaskSummary() }
         switch shortcut {
         case .run: shortcut = WandShortcut.parse(words, savedNames: library.routines.map(\.name))
         case .recall: shortcut = WandShortcut.parse(words, savedNames: library.memories.map(\.name))
@@ -319,15 +337,21 @@ final class AppleAssistant: AssistantLink {
                 self.check = index.map { (routine, $0, ContinuousClock.now + .seconds(60)) }
             }, progress: { self.progress = $0 }) { plan in
                 let reply = try await self.command(.run(plan), 60)
-                if case .see = plan.steps.last, reply.succeeded,
-                   let payload = reply.body["payload"] as? [String: Any],
-                   payload["settled"] as? Bool == true, payload["outcome"] as? String == "verified" {
+                if case .see = plan.steps.last {
+                    guard reply.succeeded, let payload = reply.body["payload"] as? [String: Any],
+                          payload["settled"] as? Bool == true, payload["outcome"] as? String == "verified" else { return reply }
                     self.times.add("routine check verified", 0)
                 }
+                if !self.cloud, reply.succeeded { self.summary.record(plan) }
                 return reply
             }
-            if check == nil && answer.hasPrefix("Finished.") { times.add("routine finished", 0) }
-            else { times.add("routine incomplete", 0) }
+            if check == nil && answer.hasPrefix("Finished.") {
+                times.add("routine finished", 0)
+                summary.finish()
+            } else {
+                times.add("routine incomplete", 0)
+                summary = WandTaskSummary()
+            }
             return .said(answer)
         case nil: check = nil
         }
@@ -372,7 +396,10 @@ final class AppleAssistant: AssistantLink {
         }
         try Task.checkCancellation()
         progress = "On it."
-        return try await work().run(words)
+        let result = try await work().run(words)
+        try Task.checkCancellation()
+        summary.finishIfConfirmed(result)
+        return result
     }
 
     private func finish() {
@@ -381,19 +408,29 @@ final class AppleAssistant: AssistantLink {
     }
 
     private func work(_ provider: AppleWork.Mind? = nil, usedLocalDigits: @escaping () -> Void = {}) -> AppleWork {
-        AppleWork(screen: { [weak self] in
+        var screenDisplay: String?
+        var latestDisplay: String?
+        return AppleWork(screen: { [weak self] in
             guard let self else { throw CancellationError() }
+            screenDisplay = nil
+            latestDisplay = nil
             let reply = try await AppleScreenRead.read { command in
                 self.progress = "Reading the screen."
                 return try await self.command(command, 30)
             }
             guard reply.succeeded else { throw GlideError("Inky couldn’t read the screen. Try again.") }
+            screenDisplay = (reply.body["payload"] as? [String: Any])?["calculator_display"] as? String
+            latestDisplay = screenDisplay
             return Self.texts(reply)
         }, act: { [weak self] plan in
             self?.progress = "Using the phone."
             guard let reply = try await self?.command(.run(plan), 60) else { throw CancellationError() }
             let problem = reply.body["error"] as? String ?? ""
             let payload = reply.body["payload"] as? [String: Any]
+            latestDisplay = payload?["calculator_display"] as? String
+            if self?.cloud == false, reply.succeeded, payload?["settled"] as? Bool == true {
+                self?.summary.record(plan)
+            }
             let learned = InkyLibrary.shared.draft.count
             InkyLibrary.shared.observe(plan, reply: reply)
             if InkyLibrary.shared.draft.count > learned { self?.times.add("learned plan", 0) }
@@ -405,7 +442,8 @@ final class AppleAssistant: AssistantLink {
                 }
             }
             return .init(worked: reply.succeeded, problem: problem, texts: Self.texts(reply),
-                         settled: payload?["settled"] as? Bool, screenChanged: payload?["screen_changed"] as? Bool)
+                         settled: payload?["settled"] as? Bool, screenChanged: payload?["screen_changed"] as? Bool,
+                         calculatorDisplay: latestDisplay)
         }, mind: provider ?? .init(onDevice: true, route: { [weak self] request in
             try await Self.think(self) { try await AppleMind.route(request) }
         }, answer: { [weak self] request, screen in
@@ -431,6 +469,11 @@ final class AppleAssistant: AssistantLink {
             case .tapRejected: self?.times.add("rejected model tap", 0)
             case .keypadMissing: self?.times.add("unverified keypad", 0)
             case .digitMismatch: self?.times.add("digit mismatch", 0)
+            case .displayVerified:
+                self?.times.add("display verified", 0)
+                if !Task.isCancelled { self?.summary.finish(verifiedDisplay: latestDisplay) }
+            case .displayMismatch: self?.times.add("display mismatch", 0)
+            case .observationRetry: self?.times.add("observation retry", 0)
             case .openRouterFreeStep: self?.times.add("wand OpenRouter free step", 0)
             case .localDigitPlan:
                 usedLocalDigits()
@@ -439,7 +482,7 @@ final class AppleAssistant: AssistantLink {
                 usedLocalDigits()
                 self?.times.add("local digit fallback", 0)
             }
-        }, progress: { [weak self] in self?.progress = $0 })
+        }, progress: { [weak self] in self?.progress = $0 }, display: { screenDisplay })
     }
 
     private func command(_ command: MuseCommand, _ seconds: Double) async throws -> MuseReply {

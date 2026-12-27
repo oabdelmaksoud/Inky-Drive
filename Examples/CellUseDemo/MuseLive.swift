@@ -151,6 +151,9 @@ import UIKit
                               sharing: { [weak capture] in capture?.usable == true },
                               upload: { [weak self] jpeg, path in await self?.link.upload(jpeg, to: path) ?? false })
         self.phone = phone
+        if assistant == .apple {
+            phone.fenceInput = { [weak capture] in capture?.fenceWandInput() }
+        }
         phone.autonomy = autonomy
         phone.isPaused = isPaused
         phone.approve = { [weak self, weak phone] action, returnToApp, deadline in
@@ -178,6 +181,14 @@ import UIKit
         return apple == nil ? link.paired : AppleAssistant.obstacle == nil
     }
     var linkState: MuseLink.State { apple?.state ?? link.state }
+
+    #if DEBUG
+    var orderedTrial: Bool {
+        assistant == .apple && AppleAssistant.calculatorCheck &&
+            ProcessInfo.processInfo.arguments.contains("--inky-ordered-trial") &&
+            !UserDefaults.standard.bool(forKey: Assistant.automaticSharingKey)
+    }
+    #endif
 
     func start(_ model: ProbeModel, confirmSwitch: @escaping @MainActor () async -> Bool) {
         guard phase == .off, isReady else { return }
@@ -213,7 +224,7 @@ import UIKit
         self.capture = capture
         // Let approved display frames race slow paired stills. The paired session
         // still validates foreground, geometry and touch readiness before use.
-        if assistant == .muse || assistant == .cloud { capture.enableWandFrames(talk.times) }
+        if assistant == .muse || assistant == .cloud || assistant == .apple { capture.enableWandFrames(talk.times) }
         do {
             try await capture.open(deliver: { _, _ in }, onGap: {},
                                    fail: { [weak self] in self?.stop("Screen sharing ended.", cause: .sharingEnded) })
@@ -248,6 +259,11 @@ import UIKit
         defer { watch.cancel() }
         var troubledTicks = 0
         var waitingForTouch = false
+        #if DEBUG
+        let trialStart = ContinuousClock.now
+        var trialPhase = 0
+        var trialFinished: ContinuousClock.Instant?
+        #endif
         #if DEBUG && SKYMUSE_WG_CHECK
         var testPending = assistant == .cloud && ProcessInfo.processInfo.arguments.contains("--check-wifi-live")
         let testDeadline = ContinuousClock.now + .seconds(20)
@@ -308,6 +324,37 @@ import UIKit
                 return
             }
             talk.tick()
+            #if DEBUG
+            // Runs only after the normal picker and readiness checks complete.
+            if orderedTrial, let apple {
+                guard !isPaused, !sessionAutoApproval, !sessionTransactionApproval, pending == nil,
+                      talk.times.steps["hearing"] == nil, trialStart.duration(to: .now) < .seconds(85) else {
+                    stop("Calculator check stopped.")
+                    return
+                }
+                if let trialFinished {
+                    if trialFinished.duration(to: .now) >= .seconds(5) {
+                        stop("Calculator check ended.")
+                        return
+                    }
+                } else if talk.phase == .on, capture.usable, model.inputReady, !apple.isWorking {
+                    switch trialPhase {
+                    case 0:
+                        let request = "In Calculator, tap half of fourteen then tap the square root of nine then tap two plus three then tap double two then tap eight minus one."
+                        if apple.checkCalculatorSequence(request) { trialPhase = 1 }
+                    case 1:
+                        guard talk.times.steps["display verified"]?.count == 1 else {
+                            trialFinished = .now
+                            continue
+                        }
+                        if apple.checkCalculatorSequence("What was the last number?") { trialPhase = 2 }
+                    default:
+                        if talk.reply == "Calculator showed 73547." { talk.times.add("trial recall verified", 0) }
+                        trialFinished = .now
+                    }
+                }
+            }
+            #endif
             #if DEBUG && SKYMUSE_WG_CHECK
             if testPending {
                 if phase != .live || isPaused || Task.isCancelled || !capture.running || ContinuousClock.now >= testDeadline {

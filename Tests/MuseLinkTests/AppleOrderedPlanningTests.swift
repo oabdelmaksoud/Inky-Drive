@@ -23,10 +23,9 @@ import Testing
     }
 
     @Test(arguments: ["In Calculator, tap half of 14 then tap half of nine",
-                      "Open Calculator, then tap half of 14 then tap half of 14",
                       "Launch Calculator and tap double two then open Messages",
                       "Tap half of 14 then tap half of nine", "Tap half of 14 then open Messages",
-                      "Tap half of 14 then tap half of 14", "Tap half of fourteen or tap half of ten"])
+                      "Tap half of fourteen or tap half of ten"])
     func noPartialDispatchOnAmbiguousSpeech(_ utterance: String) async throws {
         var notes = [AppleWork.Miss]()
         let worker = AppleWork(screen: { keypad }, act: { _ in
@@ -47,7 +46,7 @@ import Testing
         }, mind: .init(onDevice: true, route: { _ in .ignore }, answer: { _, _ in nil }, tell: { _ in "" },
                        next: { _, _, _ in .impossible }), pause: { _ in }, note: { notes.append($0) })
         _ = try await worker.run("Tap half of fourteen then tap half of ten then tap double two.")
-        #expect(notes == [.keypadMissing])
+        #expect(notes == [.observationRetry, .keypadMissing])
         #expect(reads == 2)
     }
 
@@ -124,6 +123,98 @@ import Testing
         #expect(prompts[0].contains("1 of 3 now: tap half of sixteen"))
         #expect(prompts[2] == "tap the square root of nine")
         #expect(prompts[3].contains("3 of 3 now: tap double three"))
+    }
+
+    @Test(arguments: ["verified", "missing", "stale", "mismatch", "permanent", "noBaseline"])
+    func repeatedDigitsNeedVisibleProgress(_ scenario: String) async throws {
+        var value: String? = scenario == "noBaseline" ? nil : "0"
+        var steps = [MusePlan.Step]()
+        var notes = [AppleWork.Miss]()
+        var decisions = 0
+        let worker = AppleWork(screen: { keypad }, act: { plan in
+            steps += plan.steps
+            let first = steps.count == 1
+            value = first ? "5" : "55"
+            var reported = value
+            if first {
+                switch scenario {
+                case "stale": reported = "0"
+                case "missing": reported = nil
+                case "mismatch": reported = "6"
+                case "permanent": reported = nil; value = nil
+                default: break
+                }
+            }
+            return .init(worked: true, problem: "", texts: keypad, calculatorDisplay: reported)
+        }, mind: .init(onDevice: true, route: { _ in .ignore }, answer: { _, _ in nil }, tell: { _ in "" },
+                       next: { _, _, _ in
+            decisions += 1
+            return .act(.tap(labels: ["5"]))
+        }), pause: { _ in }, note: { notes.append($0) }, display: { value })
+        let result = try await worker.run("Tap half of ten, followed by two plus three.")
+        let success = ["verified", "missing", "stale"].contains(scenario)
+        let expectedCount = success ? 2 : (scenario == "noBaseline" ? 0 : 1)
+        #expect(steps == Array(repeating: .tap(labels: ["5"]), count: expectedCount))
+        #expect(notes.filter { $0 == .displayVerified }.count == (success ? 1 : 0))
+        #expect(notes.contains(.displayMismatch) == !success)
+        #expect(notes.contains(.observationRetry) == !["verified", "mismatch"].contains(scenario))
+        #expect((result == .said("Calculator shows 55.")) == success)
+        #expect(decisions == max(1, expectedCount))
+    }
+
+    @Test(arguments: ["zero", "repeated", "missing", "append"])
+    func zeroTapsRequireObservableProgress(_ scenario: String) async throws {
+        var value: String? = scenario == "missing" ? nil : (scenario == "append" ? "7" : "0")
+        var actions = 0
+        var notes = [AppleWork.Miss]()
+        let worker = AppleWork(screen: { keypad }, act: { _ in
+            actions += 1
+            if scenario == "append" { value?.append("0") }
+            return .init(worked: true, problem: "", texts: keypad, calculatorDisplay: value)
+        }, mind: .init(onDevice: true, route: { _ in .ignore }, answer: { _, _ in nil }, tell: { _ in "" },
+                       next: { _, _, _ in .act(.tap(labels: ["0"])) }),
+           pause: { _ in }, note: { notes.append($0) }, display: { value })
+        let twice = scenario == "repeated" || scenario == "append"
+        let result = try await worker.run(twice ? "Tap eight minus eight, then tap double zero" : "Tap eight minus eight")
+        #expect(actions == (scenario == "append" ? 2 : 0))
+        #expect(notes.contains(.displayVerified) == (scenario == "append"))
+        #expect(notes.contains(.displayMismatch) == (scenario != "append"))
+        #expect((result == .said("Calculator shows 700.")) == (scenario == "append"))
+    }
+
+    @Test(arguments: ["early", "ambiguous", "absent"])
+    func genericPlansNeedOneUnambiguousTarget(_ scenario: String) async throws {
+        var actions = 0, reads = 0, decisions = 0
+        let worker = AppleWork(screen: {
+            reads += 1
+            if reads > 1 { return ["One"] }
+            return scenario == "ambiguous" ? ["One", "ONE"] : ["Two"]
+        }, act: { _ in
+            actions += 1
+            return .init(worked: true, problem: "", texts: ["One"])
+        }, mind: .init(onDevice: true, route: { _ in .go(app: nil, path: [], want: .change, isGeneral: false) },
+                       answer: { _, _ in nil }, tell: { _ in "" }, next: { _, _, done in
+            decisions += 1
+            if !done.isEmpty || (scenario == "early" && decisions == 1) { return .finished }
+            return .act(.tap(labels: ["One"]))
+        }), pause: { _ in })
+        _ = try await worker.run("Select the first one")
+        #expect(actions == (scenario == "early" ? 1 : 0))
+        #expect(reads == (scenario == "early" ? 3 : 1))
+        #expect(decisions == (scenario == "early" ? 3 : 1))
+    }
+
+    @Test func failedTapStopsBeforeAnyAlternateAction() async throws {
+        var actions = 0
+        let worker = AppleWork(screen: { ["One", "Two"] }, act: { _ in
+            actions += 1
+            return .init(worked: false, problem: "", texts: [])
+        }, mind: .init(onDevice: true, route: { _ in .go(app: nil, path: [], want: .change, isGeneral: false) },
+                       answer: { _, _ in nil }, tell: { _ in "" }, next: { _, _, _ in
+            .act(.tap(labels: [actions == 0 ? "One" : "Two"]))
+        }), pause: { _ in })
+        _ = try await worker.run("Select the first one")
+        #expect(actions == 1)
     }
 
     @Test func literalLabelsRequireOneMatchOnEachFreshPage() async throws {
