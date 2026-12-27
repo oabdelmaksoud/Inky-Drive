@@ -246,6 +246,27 @@ private final class Muse {
         #expect(notes(&speech, sound(0.4, level: 4000) + sound(0.56, level: 60)).count == 1)
     }
 
+    @Test func onDeviceWandKeepsClausePausesWithinOneUtteranceAfterReset() {
+        var wand = MuseSpeech(pausePolicy: .onDevice)
+        _ = notes(&wand, sound(1, level: 4000))
+        wand.reset()
+        #expect(!wand.isSpeaking)
+        #expect(notes(&wand, sound(1.5, level: 60)).isEmpty)
+        let phrase = sound(0.7, level: 4000) + sound(1.3, level: 60)
+            + sound(0.8, level: 4000) + sound(1.3, level: 60)
+            + sound(0.7, level: 4000) + sound(1.4, level: 60)
+        #expect(notes(&wand, phrase).count == 1)
+        #expect(!wand.isSpeaking)
+        var cloud = MuseSpeech(allowClausePauses: true)
+        #expect(notes(&cloud, phrase).count == 3)
+    }
+
+    @Test func onDeviceWandEndsShortInterruptionsPromptly() {
+        var speech = MuseSpeech(pausePolicy: .onDevice)
+        #expect(notes(&speech, sound(0.4, level: 4000) + sound(0.56, level: 60)).count == 1)
+        #expect(!speech.isSpeaking)
+    }
+
     @Test func silenceClicksAndSteadyNoiseAreNotSent() {
         var speech = MuseSpeech()
         #expect(notes(&speech, sound(5, level: 0)).isEmpty)

@@ -59,19 +59,30 @@ enum MuseScreenReader {
             default: return nil
             }
         }
-        guard let top = anchors.first(where: { (0.35...0.51).contains($0) }) else { return [] }
+        let anchor = anchors.first(where: { (0.35...0.51).contains($0) })
+        let standard = verifyDigits && abs(dy - 0.105) < 0.001
+        guard anchor != nil || standard else { return [] }
+        let top = anchor ?? 0.465
+        func contradicts(_ item: MuseText, _ expected: String) -> Bool {
+            item.text.count == 1 && item.text.first?.isNumber == true && item.text != expected
+        }
         var found: [MuseText] = []
         var missing: [(String, CGPoint)] = []
         var crops: [(String, Int, Int)] = []
+        var candidates: [(String, Int, Int)] = []
         for (row, line) in ["789", "456", "123", " 0 "].enumerated() {
             for (column, key) in line.enumerated() where key != " " {
                 let x = middle + CGFloat(column - 1) * dx
                 let y = top + CGFloat(row + 1) * dy
                 let nearby = seen.filter { abs($0.center.x - x) < dx * 0.17 && abs($0.center.y - y) < dy * 0.17 }
                 let expected = String(key)
-                if verifyDigits && nearby.contains(where: {
-                    $0.text.count == 1 && $0.text.first?.isNumber == true && $0.text != expected
-                }) { continue }
+                if standard {
+                    let standardY = 0.465 + CGFloat(row + 1) * 0.105
+                    if !seen.contains(where: {
+                        abs($0.center.x - x) < dx * 0.17 && abs($0.center.y - standardY) < dy * 0.17 && contradicts($0, expected)
+                    }) { candidates.append((expected, column - 1, row + 1)) }
+                }
+                if verifyDigits && nearby.contains(where: { contradicts($0, expected) }) { continue }
                 if let hit = nearby.first(where: { $0.text == expected }) {
                     found.append(hit)
                 } else {
@@ -80,7 +91,16 @@ enum MuseScreenReader {
                 }
             }
         }
-        guard found.count >= 3 else { return [] }
+        if anchor == nil || found.count < 3 {
+            // AC can disappear after the first digit. Independently identify the
+            // standard grid using only glyphs and backgrounds in this frame.
+            guard standard else { return [] }
+            let verified = await Task.detached(priority: .userInitiated) { [candidates] in
+                calculatorSymbols(in: image, top: 0.465, middle: middle, dx: dx, dy: dy,
+                                  digits: candidates, requireGrid: true)
+            }.value
+            return Task.isCancelled ? [] : verified
+        }
         let extra = await Task.detached(priority: .userInitiated) { [missing, crops] in
             let symbols = calculatorSymbols(in: image, top: top, middle: middle, dx: dx, dy: dy, digits: crops)
             return symbols + missing.compactMap { expected, point -> MuseText? in
@@ -112,7 +132,8 @@ enum MuseScreenReader {
     /// ink of each key on this frame only, including the distinction between C
     /// and AC. Each row is a 16-bit mask, top to bottom, low bit at the left.
     private static func calculatorSymbols(in image: CGImage, top: CGFloat, middle: CGFloat,
-                                          dx: CGFloat, dy: CGFloat, digits: [(String, Int, Int)]) -> [MuseText] {
+                                          dx: CGFloat, dy: CGFloat, digits: [(String, Int, Int)],
+                                          requireGrid: Bool = false) -> [MuseText] {
         let shapes: [(String, [UInt16])] = [
             ("C",  [0,0,0,0,384,1984,1120,32,32,1120,1984,384,0,0,0,0]),
             ("AC", [0,0,0,0,3088,15920,8504,296,376,9084,16068,3072,0,0,0,0]),
@@ -187,8 +208,14 @@ enum MuseScreenReader {
             return MuseText(label, CGRect(x: x - 0.05, y: y - dy * 0.21, width: 0.1, height: dy * 0.42))
         }
         let symbols = keys.compactMap { match($0.0, $0.1, $0.2) }
+        if requireGrid && symbols.filter({ operators.contains($0.text) }).count < 3 { return [] }
         guard symbols.count >= 2 else { return symbols }
-        return symbols + digits.compactMap { match($0.0, $0.1, $0.2) }
+        let verified = digits.compactMap { match($0.0, $0.1, $0.2) }
+        if requireGrid {
+            let rows = Set(verified.map { Int((($0.center.y - origin) / step).rounded()) })
+            guard verified.count >= 6, rows.count >= 3 else { return [] }
+        }
+        return symbols + verified
     }
 
     private static func recognize(_ image: CGImage) throws -> [MuseText] {

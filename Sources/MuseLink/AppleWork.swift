@@ -44,6 +44,7 @@ public struct AppleWork {
     static let breaks = [5.0, 10, 20, 30]
     static let done = "Done."
     static let uncertain = "I sent the action but couldn’t verify the screen. Check it before trying again."
+    static let missingKeypad = "I couldn’t verify the Calculator keys, so I stopped."
     static let clarify = "Please name the app and the action, or say which visible button to tap."
     static let unreadable = "Look at the switch on the screen. I can only read text, so I can’t tell whether it’s on."
     static let tired = "Apple’s AI needs a break after many requests. Try again in a minute. Simple ones like “Open Clock” still work."
@@ -127,25 +128,13 @@ public struct AppleWork {
                 note(.tapRejected)
                 return .said("I couldn’t verify every tap. Say each one separately.")
             }
-            var page: [String]
+            let page: [String]
             if arithmeticRequest != request {
                 let opened = try await act(MusePlan(steps: [.open(names: ["Calculator"])]))
                 guard opened.worked else { return .said("I couldn’t open Calculator.") }
-                page = opened.texts.isEmpty ? try await screen() : opened.texts
+                page = opened.texts
             } else {
                 page = try await screen()
-            }
-            // The launch frame can precede the keypad animation or the first
-            // accessibility snapshot. Retry the observation only, once.
-            if !AppleCheck.visibleKeypad(page, remaining: digits[...]) {
-                progress("Checking the screen…")
-                try await Task.sleep(for: .milliseconds(280))
-                page = try await screen()
-                try Task.checkCancellation()
-            }
-            guard AppleCheck.visibleKeypad(page, remaining: digits[...]) else {
-                note(.keypadMissing)
-                return .said("I couldn’t verify the Calculator keys, so I stopped.")
             }
             do { return .said(try await change(taps, page, [], tapLimit: digits.count, digits: digits)) }
             catch is Tired { return .said(Self.tired) }
@@ -386,6 +375,24 @@ public struct AppleWork {
         return missing
     }
 
+    /// Each launch or keypress can briefly outpace OCR. Replace incomplete
+    /// evidence with one fresh frame, never combine frames or retry input.
+    private func keypad(_ page: [String], remaining: ArraySlice<String>) async throws -> [String]? {
+        try Task.checkCancellation()
+        if AppleCheck.visibleKeypad(page, remaining: remaining) { return page }
+        guard mind.onDevice else { return nil }
+        // A second match could be a different control. Don't wait it out.
+        if !remaining.contains(where: { key in page.filter { $0 == key }.count > 1 }) {
+            progress("Checking the screen…")
+            try await Task.sleep(for: .milliseconds(280))
+            let fresh = try await screen()
+            try Task.checkCancellation()
+            if AppleCheck.visibleKeypad(fresh, remaining: remaining) { return fresh }
+        }
+        note(.keypadMissing)
+        return nil
+    }
+
     private func change(_ request: String, _ page: [String], _ taps: [MusePlan.Step], tapLimit: Int? = nil,
                         digits: [String]? = nil) async throws -> String {
         var texts = page
@@ -400,6 +407,10 @@ public struct AppleWork {
         var local = !mind.onDevice && mind.preferLocalDigits && digits != nil
         if local { note(.localDigitPlan) }
         for _ in 0..<Self.mostSteps {
+            if mind.onDevice, let digits {
+                guard let ready = try await keypad(texts, remaining: digits[done.count...]) else { return Self.missingKeypad }
+                texts = ready
+            }
             let ordinal = done.count - arrived + 1
             progress(tapLimit.map { "Planning step \(ordinal) of \($0)" } ?? "Planning step \(ordinal)")
             // A typing target must match the original request. Only the tap-only path may add guidance.
@@ -422,6 +433,10 @@ public struct AppleWork {
                         reconsidered = true
                         progress("Checking the screen…")
                         texts = try await screen()
+                        if let digits {
+                            guard let ready = try await keypad(texts, remaining: digits[done.count...]) else { return Self.missingKeypad }
+                            texts = ready
+                        }
                         move = try await patiently { try await mind.next(focus, texts, []) }
                     }
                 }
@@ -436,7 +451,7 @@ public struct AppleWork {
             }
             if local, let digits {
                 guard failed.isEmpty, digits.indices.contains(done.count) else {
-                    return "I couldn’t verify the Calculator keys, so I stopped."
+                    return Self.missingKeypad
                 }
                 move = .act(.tap(labels: [digits[done.count]]))
             }
@@ -476,10 +491,7 @@ public struct AppleWork {
                 // A slow provider can outlive the original screen. Recheck before any inferred tap.
                 try Task.checkCancellation()
                 let latest = try await screen()
-                guard AppleCheck.visibleKeypad(latest, remaining: digits[done.count...]) else {
-                    if mind.onDevice { note(.keypadMissing) }
-                    return "I couldn’t verify the Calculator keys, so I stopped."
-                }
+                guard try await keypad(latest, remaining: digits[done.count...]) != nil else { return Self.missingKeypad }
             } else if case .tap(let labels) = step, labels.contains(where: texts.contains) {
                 guard labels.count == 1 else { return "I couldn’t verify a single target." }
                 let target = MuseText.fold(labels[0])
@@ -530,7 +542,7 @@ public struct AppleWork {
                 if !local && mind.isOpenRouterFree { note(.openRouterFreeStep) }
                 done.append(step)
                 if done.count == tapLimit { return "I \(done.map(words).joined(separator: ", ")). Check the screen." }
-                texts = snapshot.isEmpty ? try await screen() : snapshot
+                texts = snapshot.isEmpty && !(mind.onDevice && digits != nil) ? try await screen() : snapshot
             } else {
                 if isProtected(outcome) { return Self.protected }
                 failed.append(step)

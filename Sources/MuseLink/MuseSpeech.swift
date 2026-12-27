@@ -9,11 +9,16 @@ public struct MuseSpeech {
     static let noteRate = 16_000
     /// Ten-millisecond windows. Leave more room for pauses inside longer requests.
     static let before = 40, leastSpeech = 24, longest = 3000
-    private let allowClausePauses: Bool
+    public enum PausePolicy { case standard, clauses, onDevice }
+    private let pausePolicy: PausePolicy
     private var quietEnd: Int {
         // Keep the quick cutoff for short interruptions such as “stop”.
-        if allowClausePauses && loud >= 50 { return loud < 110 ? 85 : 115 }
-        return loud < 110 ? 55 : 80
+        guard loud >= 50 else { return 55 }
+        switch pausePolicy {
+        case .standard: return loud < 110 ? 55 : 80
+        case .clauses: return loud < 110 ? 85 : 115
+        case .onDevice: return 140
+        }
     }
     /// Mean level, out of 32768. Speech close to an iPhone is well above it.
     static let quietest = 500.0
@@ -25,7 +30,11 @@ public struct MuseSpeech {
     public private(set) var isSpeaking = false
 
     public init(allowClausePauses: Bool = false) {
-        self.allowClausePauses = allowClausePauses
+        self.init(pausePolicy: allowClausePauses ? .clauses : .standard)
+    }
+
+    public init(pausePolicy: PausePolicy) {
+        self.pausePolicy = pausePolicy
     }
 
     /// Takes 16-bit sound at `MuseVoiceFormat.rate`. Returns a finished sentence as a WAV file.
@@ -42,7 +51,7 @@ public struct MuseSpeech {
 
     public mutating func reset() {
         let floor = floor
-        self = MuseSpeech(allowClausePauses: allowClausePauses)
+        self = MuseSpeech(pausePolicy: pausePolicy)
         self.floor = floor
     }
 

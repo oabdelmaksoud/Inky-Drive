@@ -67,6 +67,40 @@ import Testing
         #expect(steps == [.open(names: ["Calculator"]), .tap(labels: ["8"])])
     }
 
+    @Test(arguments: ["recovered", "missingAfterTap", "missingBeforeTouch", "ambiguous"])
+    func incompleteFramesOnlyRetryObservation(_ scenario: String) async throws {
+        let gap = ["Display 7", "5"]
+        var reads = 0, decisions = 0
+        var notes = [AppleWork.Miss]()
+        var steps = [MusePlan.Step]()
+        let worker = AppleWork(screen: {
+            reads += 1
+            switch reads {
+            case 1: return keypad // pre-dispatch for 7
+            case 2: return scenario == "missingAfterTap" ? gap : keypad
+            case 3: return gap // pre-dispatch for 5
+            case 4: return scenario == "missingBeforeTouch" ? gap : keypad
+            default: Issue.record("Exceeded the read-only retry budget"); return []
+            }
+        }, act: { plan in
+            steps += plan.steps
+            let afterSeven = scenario == "ambiguous" ? keypad + ["5"] : gap
+            return .init(worked: true, problem: "", texts: steps.count == 2 ? afterSeven : keypad)
+        }, mind: .init(onDevice: true, route: { _ in .ignore }, answer: { _, _ in nil }, tell: { _ in "" },
+                       next: { _, page, done in
+            #expect(page == keypad)
+            decisions += 1
+            return .act(.tap(labels: [done.isEmpty ? "7" : "5"]))
+        }), pause: { _ in }, note: { notes.append($0) })
+        _ = try await worker.run("In Calculator, tap half of fourteen then tap half of ten.")
+        var expected = [MusePlan.Step.open(names: ["Calculator"]), .tap(labels: ["7"])]
+        if scenario == "recovered" { expected.append(.tap(labels: ["5"])) }
+        #expect(steps == expected)
+        #expect(decisions == (scenario == "missingAfterTap" || scenario == "ambiguous" ? 1 : 2))
+        #expect(reads == (scenario == "ambiguous" ? 1 : scenario == "missingAfterTap" ? 2 : 4))
+        #expect(notes.contains(.keypadMissing) == (scenario != "recovered"))
+    }
+
     @Test func reasoningUsesOneClauseAtATimeAndDoesNotSkipAnEarlyFinish() async throws {
         var steps = [MusePlan.Step]()
         var prompts = [String]()

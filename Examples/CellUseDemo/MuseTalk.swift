@@ -141,7 +141,7 @@ final class MuseTalk {
         reply = ""
         waitingSince = nil
         listeningSince = nil
-        speech = MuseSpeech(allowClausePauses: assistant == .cloud || assistant == .apple)
+        speech = MuseSpeech(pausePolicy: assistant == .apple ? .onDevice : assistant == .cloud ? .clauses : .standard)
         overlapsSpeaker = false
         prepareReport()
         asked = nil
