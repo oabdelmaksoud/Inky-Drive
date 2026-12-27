@@ -1,0 +1,43 @@
+--- a/Rust/DeviceHubFFI/src/protocol.rs
++++ b/Rust/DeviceHubFFI/src/protocol.rs
+@@ -1049,11 +1049,15 @@
+         let capture_at = next_capture;
+         let display_id = display.id().map(str::to_owned);
+         let capture_enabled = display != ProbeDisplay::Unavailable;
++        // These futures are polled serially by select. Only a waiting timer can
++        // be abandoned on handoff; an open/read must always finish or time out.
++        let read_started = std::sync::atomic::AtomicBool::new(false);
+         let capture = async {
+             tokio::time::sleep_until(capture_at).await;
+             if !capture_enabled {
+                 return Ok(None);
+             }
++            read_started.store(true, std::sync::atomic::Ordering::Relaxed);
+             let attempt = async {
+                 // LINK-01: include first open in the cancellable capture budget.
+                 if screen.is_none() {
+@@ -1080,6 +1084,12 @@
+                     foreground.set(monitor.next_change());
+                     foreground_ready = ready;
+                     invalidated = true;
++                    if ready && !read_started.load(std::sync::atomic::Ordering::Relaxed) {
++                        // Finish input cleanup below, then start a post-switch
++                        // capture without spending a read on discarded pixels.
++                        if capture_failures == 0 { next_capture = tokio::time::Instant::now(); }
++                        drained = true;
++                    }
+                 }
+                 _ = &mut launches, if !input_suspended => unreachable!("launch worker never completes"),
+                 command = controls.receive() => {
+@@ -1159,6 +1169,11 @@
+                         }
+ 
+                     };
++                    // After draining a valid but obsolete image, skip one idle
++                    // interval. Failed reads keep their normal retry backoff.
++                    if invalidated && foreground_ready && frame.is_some() {
++                        next_capture = tokio::time::Instant::now();
++                    }
+                     // Drain the in-progress read without publishing pre-switch pixels.
+                     if let Some((screenshot, dimensions)) = frame.filter(|_| !invalidated && foreground_ready) {
+                         if *park.borrow() { break 'probe Ok(()); }

@@ -1,0 +1,38 @@
+include:
+  - project-skymuse-base.yml
+name: SkyMuseVPN
+targets:
+  CellUseDemo:
+    sources:
+      - path: .build/cellular
+        type: folder
+        optional: true
+        buildPhase: resources
+    dependencies:
+      - target: SkyMuseTunnel
+        embed: true
+    settings:
+      base:
+        CODE_SIGN_ENTITLEMENTS: Templates/EmbeddedTunnel/Host.entitlements
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) SKYMUSE_OWN_VPN"
+  SkyMuseTunnel:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Templates/EmbeddedTunnel/PacketTunnelProvider.swift
+    dependencies:
+      - package: CellUse
+        product: CellUseTunnel
+    configFiles:
+      Debug: Config/Project.xcconfig
+      Release: Config/Project.xcconfig
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(PROBE_BUNDLE_ID).tunnel
+        DEVELOPMENT_TEAM: $(PROBE_TEAM)
+        CODE_SIGN_STYLE: Automatic
+        INFOPLIST_FILE: Templates/EmbeddedTunnel/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Templates/EmbeddedTunnel/Tunnel.entitlements
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
+        TARGETED_DEVICE_FAMILY: "1,2"

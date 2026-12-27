@@ -1,0 +1,156 @@
+--- a/Rust/DeviceHubFFI/src/protocol.rs
++++ b/Rust/DeviceHubFFI/src/protocol.rs
+@@ -803,8 +803,32 @@
+     Ok((display, state))
+ }
+ 
+-fn repair_blocked(input_suspended: bool, startup_repair: bool) -> bool {
+-    input_suspended && !startup_repair
++// Input may be suspended for an app switch, unrelated to reader health.
++// Count reopen attempts instead. A new connection alone is not proof of recovery.
++struct GeometryRepairs {
++    live: bool,
++    attempts: u8,
++}
++
++impl GeometryRepairs {
++    fn startup(available: bool) -> Self {
++        Self { live: false, attempts: u8::from(!available) }
++    }
++
++    fn blocked(&self) -> bool {
++        self.attempts >= if self.live { 3 } else { 1 }
++    }
++
++    fn begin(&mut self) -> Duration {
++        let delay = [0, 200, 600][self.attempts as usize];
++        self.attempts += 1;
++        Duration::from_millis(delay)
++    }
++
++    fn published(&mut self) {
++        self.live = true;
++        self.attempts = 0;
++    }
+ }
+ 
+ fn resolve_live_geometry(
+@@ -906,6 +930,7 @@
+     let mut input_suspended = true;
+     let mut cleanup = InputCleanupState::default();
+     let mut reopen_geometry = None;
++    let mut geometry_repairs = GeometryRepairs::startup(startup_repair);
+     let mut capture_failures = 0;
+     let foreground = Foreground {
+         adapter: adapter.clone(),
+@@ -953,9 +978,10 @@
+                 }
+             }
+         }
+-        // Keep publishing frames between attempts and in read-only mode if all
+-        // attempts fail. Never replay the failed command or reopen the VPN.
+-        if repair_input && repairs < 3 && tokio::time::Instant::now() >= next_repair {
++        // Keep publishing between attempts. Escalate permanent loss to the
++        // same-phone session recovery instead of leaving input silently disabled.
++        if repair_input && tokio::time::Instant::now() >= next_repair {
++            if repairs >= 3 { break 'probe Err(input_service_connection_failed()); }
+             repairs += 1;
+             let repair = async {
+                 let mut hid = UniversalHidServiceClient::connect_rsd(adapter, handshake).await.ok()?;
+@@ -992,7 +1018,9 @@
+             refresh_surface = false;
+         }
+         if let Some(reader) = reopen_geometry.take() {
++            let delay = geometry_repairs.begin();
+             let repair = async {
++                tokio::time::sleep(delay).await;
+                 match reader {
+                     GeometryReader::Display => {
+                         display_info = Some(stage(Duration::from_secs(2), probe_display_info_failed(),
+@@ -1003,13 +1031,19 @@
+                             OrientationServiceClient::connect_rsd(adapter, handshake)).await?;
+                     }
+                 }
+-                Ok(())
++                Ok::<(), PublicFailure>(())
+             };
+             tokio::select! {
+                 biased;
+                 _ = cancellation.changed() => break 'probe Ok(()),
+                 _ = park.changed() => break 'probe Ok(()),
+-                result = repair => if let Err(failure) = result { break 'probe Err(failure); },
++                result = repair => if let Err(failure) = result {
++                    if !failure.retryable || geometry_repairs.blocked() {
++                        break 'probe Err(failure);
++                    }
++                    reopen_geometry = Some(reader);
++                    continue 'probe;
++                },
+             }
+         }
+         let capture_at = next_capture;
+@@ -1101,12 +1135,11 @@
+                         read = read_live_geometry(&mut display_info, &mut orientation) => read,
+                     };
+                     let (next_display, after, repair) = match resolve_live_geometry(
+-                        read, repair_blocked(input_suspended, startup_repair), &previous_orientation,
++                        read, geometry_repairs.blocked(), &previous_orientation,
+                     ) {
+                         Ok(value) => value,
+                         Err(failure) => break 'probe Err(failure),
+                     };
+-                    if repair.is_some() { startup_repair = false; }
+                     reopen_geometry = repair;
+                     next_capture = tokio::time::Instant::now() + Duration::from_millis(65);
+                     let display_changed = display != next_display;
+@@ -1132,7 +1165,7 @@
+                         if let Err(failure) = publish_probe_screenshot(emitter, screenshot, dimensions, &after) {
+                             break 'probe Err(failure);
+                         }
+-                        startup_repair = false;
++                        geometry_repairs.published();
+                         if input_suspended && !repair_input {
+                             controls.enable_input();
+                             if let Err(failure) = emitter.input_ready() {
+@@ -1232,14 +1265,26 @@
+             non_flat_orientation: Orientation::Portrait, locked: false };
+         for (reader, failure) in [(GeometryReader::Display, probe_display_info_failed()),
+                                   (GeometryReader::Orientation, orientation_state_failed())] {
+-            let retry = |suspended, available, error| resolve_live_geometry(
+-                Err((reader, error)), repair_blocked(suspended, available), &baseline);
+-            let (display, _, reopen) = retry(true, true, failure).unwrap();
++            let retry = |repairs: &GeometryRepairs, error| resolve_live_geometry(
++                Err((reader, error)), repairs.blocked(), &baseline);
++            let mut repairs = GeometryRepairs::startup(true);
++            let (display, _, reopen) = retry(&repairs, failure).unwrap();
+             assert_eq!(display, ProbeDisplay::Unavailable);
+             assert_eq!(reopen, Some(reader));
+-            assert!(retry(true, false, failure).is_err());
+-            assert!(retry(false, false, failure).is_ok());
+-            assert!(retry(true, true, PublicFailure { retryable: false, ..failure }).is_err());
++            assert_eq!(repairs.begin(), Duration::ZERO);
++            assert!(retry(&repairs, failure).is_err());
++            assert!(retry(&GeometryRepairs::startup(false), failure).is_err());
++            repairs.published();
++            for delay in [0, 200, 600] {
++                let (display, _, reopen) = retry(&repairs, failure).unwrap();
++                assert_eq!(display, ProbeDisplay::Unavailable);
++                assert_eq!(reopen, Some(reader));
++                assert_eq!(repairs.begin(), Duration::from_millis(delay));
++            }
++            assert!(retry(&repairs, failure).is_err());
++            repairs.published();
++            assert!(retry(&repairs, failure).is_ok());
++            assert!(retry(&repairs, PublicFailure { retryable: false, ..failure }).is_err());
+         }
+     }
+ 
+@@ -1349,7 +1394,7 @@
+                 Err((reader, failure)), false, &portrait).unwrap();
+             assert_eq!(display, ProbeDisplay::Unavailable);
+             assert_eq!(repair, Some(reader));
+-            // No second repair while waiting for a valid baseline.
++            // Exhausted attempts cannot be renewed by a geometry read alone.
+             assert!(resolve_live_geometry(Err((reader, failure)), true, &previous).is_err());
+             assert!(resolve_live_geometry(Err((reader, PublicFailure { retryable: false, ..failure })),
+                 false, &previous).is_err());

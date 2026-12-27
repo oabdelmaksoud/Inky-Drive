@@ -1,74 +1,43 @@
-# Architecture
+# How Inky controls an iPhone
 
-## Data flow
+[Overview](../README.md) · [Build guide](BUILD.md) · [Security](SECURITY.md)
 
+The assistant chooses an action. Inky checks whether the screen and control session are still usable, then delivers the input through the paired phone connection. A local packet tunnel keeps this connection on the iPhone.
+
+```mermaid
+flowchart TD
+    A[Voice request] --> B{Selected assistant}
+    B --> C[ChatGPT live session]
+    B --> D[Muse gadget link]
+    B --> E[Wand: local or cloud]
+    C --> F[GlideLive]
+    E --> G[MusePhone]
+    D --> G
+    F --> H[Session and screen checks]
+    G --> H
+    H --> I[Paired Device Hub connection]
+    I --> J[iPhone display]
+    J --> K[Shared frames and paired screenshots]
+    K --> H
 ```
-User (voice in Muse app, or a Muse client)
-        │
-        ▼
-Muse (VM)  ── gadget link (Noise_XX, Protobuf ServiceFrame) ──►  iPhone app
-        ▲                                                          │
-        │   phone.screen → one JPEG frame + Vision OCR texts       │ phone.tap / type /
-        └──────────────────────────────────────────────────────────┘ swipe / open / key
-                                                                           │
-                                                                           ▼
-                                                        Device Hub session (developer
-                                                        channel, tunnelled back to the
-                                                        phone via embedded Network
-                                                        Extension) → touch injection
-```
 
-## Layers
+## Session paths
 
-1. **Session layer (from MuseDive)** — `MuseNoise` / `MusePairing` /
-   `MuseBridge`: establishes the encrypted Muse gadget connection using
-   the SDK token / pairing QR, registers the device, and dispatches
-   `link.invoke` calls to the command surface. Replaces SkyPhone's OpenAI
-   sign-in + WebRTC session entirely. No audio or screen data leaves the
-   phone except (a) the single latest screenshot + OCR text when Muse
-   calls `phone.screen`, and (b) the user's voice when they talk to Muse
-   through the normal Muse app.
+- [GlideLive](../Examples/CellUseDemo/GlideLive.swift) connects ChatGPT over WebRTC. It tracks the active screen, sends frames and checks for a visible response to an action. Local button protection and OpenAI confirmation checks are separate.
+- [MuseLive](../Examples/CellUseDemo/MuseLive.swift) owns the Muse and wand session lifecycle. [MusePhone](../Examples/CellUseDemo/MusePhone.swift) handles commands, screen reading and action review. [MuseLink](../Sources/MuseLink) contains pairing, message handling, action planning and provider logic.
+- [CellUse](../Sources/CellUse) defines phone actions and delivery checks. [CellUseRuntime](../Runtime/Sources/CellUseRuntime) connects those operations to Device Hub. The [packet tunnel extension](../Templates/EmbeddedTunnel) uses [CellUseTunnel](../Sources/CellUseTunnel).
+- [SkydiveActivity](../Examples/SkydiveActivity) presents Live Activity status and replies on supported devices.
 
-2. **Command surface (from MuseDive)** — `phone.screen`,
-   `camera.capture`, `phone.tap`, `phone.type`, `phone.swipe`,
-   `phone.open`, `phone.key`, `phone.home`, `phone.back`, `phone.run`
-   (plan executor), `device.health`, `device.guide`. Plans use the
-   `ADVPILOT 1` text format (OPEN / TAP / SEE / BACK / SCROLL / WAIT /
-   TYPE / ENTER, max 16 steps) and return
-   `verified | not_verified | blocked`.
+## Screen freshness
 
-3. **Screen layer (merged)** — SkyPhone's frame pipeline (resize off the
-   main thread, skip duplicate frames, wait for a fresh frame after a tap)
-   feeding MuseDive's "latest frame only, send on request" policy and its
-   Vision OCR text extraction.
+[LiveDisplayCapture](../Examples/CellUseDemo/LiveDisplayCapture.swift) timestamps each screen sample. One image can be encoding while the newest waiting image replaces older queued work. The original timestamp follows the image through encoding. A surface change clears pending images.
 
-4. **Touch layer (from SkyPhone)** — Device Hub interactive session over
-   the embedded tunnel. Maintains contact through a drag; rejects queued
-   input from an earlier screen after navigation. This replaces MuseDive's
-   AdvLink BLE commands (`move / flick / click / key / type` to an ESP32
-   HID board) one-for-one at the `PhoneController` boundary.
+The [native frame bridge](../Patches/live-frame.patch) checks dimensions and the active session before accepting a shared image. Paired screenshots remain available when the live stream is quiet. A change of foreground app can temporarily suspend touch.
 
-5. **Typing (merged, hardest part)** — ASCII can go through Device Hub
-   key events. Non-ASCII / emoji uses MuseDive's custom keyboard
-   extension (localhost bridge `127.0.0.1:47821`, `/next` + `/ack` with
-   insertion verification), with the clipboard-hop paste as fallback —
-   the same fallback chain MuseDive already verifies on device.
+For ChatGPT, [SkydiveRenderer](../Examples/CellUseDemo/SkydiveRenderer.swift) compares new samples with the pre-action screen. Launches and scrolling can settle while a small region continues animating. Taps use a stricter check. If evidence is insufficient, Inky waits for a new observation instead of repeating the gesture.
 
-## Pairing (one time)
+## Verification
 
-1. Build & install from Xcode (unique bundle ID, Network Extensions team).
-2. In-app: allow Local Network + the local VPN; enable Developer Mode.
-3. Start pairing → 6-digit code → Settings → Privacy & Security →
-   Developer Mode → select the app → enter code (keep it private).
-4. "Prepare iPhone" downloads/personalizes the developer image; touch and
-   screen checks must pass.
-5. Add the device in the Muse app (Settings → Devices) via Muse Pair /
-   SDK token, as in MuseDive.
-6. Future sessions reuse both saved pairings; the Mac is not needed.
+[GlideDiagnostics](../Examples/CellUseDemo/GlideDiagnostics.swift) counts offered and consumed frames separately. A frame offered by Swift may expire before the native layer consumes it. Check accepted actions, timeouts, gap duration and interruptions together. See the [device test notes](VERIFICATION.md).
 
-## Deliberate differences from the upstreams
-
-- **No OpenAI anywhere.** No ChatGPT sign-in, no WebRTC media stream.
-- **No continuous streaming.** Screen data is one frame per `phone.screen`
-  call (MuseDive policy), not SkyPhone's continuous WebRTC feed.
-- **Safety blocks restored.** See `SECURITY.md`.
+For historical context, the [original build plan](BUILD-PLAN.md) and [port map](PORT-MAP.md) document the initial investigation. Current setup instructions live in the [build guide](BUILD.md).

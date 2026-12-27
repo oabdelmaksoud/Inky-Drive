@@ -1,0 +1,72 @@
+--- a/Rust/DeviceHubFFI/src/protocol.rs
++++ b/Rust/DeviceHubFFI/src/protocol.rs
+@@ -916,6 +916,7 @@
+     let mut foreground_ready = true;
+     let mut repair_input = false;
+     let mut repairs = 0;
++    let mut next_repair = tokio::time::Instant::now();
+     let mut refresh_surface = false;
+     let mut next_capture = tokio::time::Instant::now();
+     // An adapter clone shares the authenticated tunnel. Keep the launch future
+@@ -952,10 +953,9 @@
+                 }
+             }
+         }
+-        if repair_input {
+-            // Only rebuild services on this authenticated tunnel. Never replay an
+-            // uncertain command. Limit consecutive repairs, even on a flapping link.
+-            if repairs >= 3 { break 'probe Err(input_service_connection_failed()); }
++        // Keep publishing frames between attempts and in read-only mode if all
++        // attempts fail. Never replay the failed command or reopen the VPN.
++        if repair_input && repairs < 3 && tokio::time::Instant::now() >= next_repair {
+             repairs += 1;
+             let repair = async {
+                 let mut hid = UniversalHidServiceClient::connect_rsd(adapter, handshake).await.ok()?;
+@@ -975,16 +975,20 @@
+                         repair_input = false;
+                         refresh_surface = false;
+                     } else {
+-                        continue;
++                        next_repair = tokio::time::Instant::now() + Duration::from_secs(repairs);
+                     }
+                 }
+             }
+         }
+-        if refresh_surface {
+-            touch = match open_probe_touch(&mut universal_hid, &display).await {
+-                Ok(surface) => surface,
++        if refresh_surface && !repair_input {
++            match open_probe_touch(&mut universal_hid, &display).await {
++                Ok(surface) => touch = surface,
++                Err(failure) if failure.retryable => {
++                    repair_input = true;
++                    continue;
++                }
+                 Err(failure) => break 'probe Err(failure),
+-            };
++            }
+             refresh_surface = false;
+         }
+         if let Some(reader) = reopen_geometry.take() {
+@@ -1080,7 +1084,11 @@
+                         }
+                     };
+                     match tokio::time::timeout(Duration::from_secs(2), delivery).await {
+-                        Ok(Ok(())) => { repairs = 0; last_input = tokio::time::Instant::now(); continue; }
++                        Ok(Ok(())) => {
++                            if !input_suspended { repairs = 0; }
++                            last_input = tokio::time::Instant::now();
++                            continue;
++                        }
+                         Ok(Err(failure)) if !failure.retryable => break 'probe Err(failure),
+                         _ => { repair_input = true; invalidated = true; }
+                     }
+@@ -1125,7 +1133,7 @@
+                             break 'probe Err(failure);
+                         }
+                         startup_repair = false;
+-                        if input_suspended {
++                        if input_suspended && !repair_input {
+                             controls.enable_input();
+                             if let Err(failure) = emitter.input_ready() {
+                                 break 'probe Err(failure);

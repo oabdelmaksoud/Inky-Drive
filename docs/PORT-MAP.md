@@ -1,5 +1,7 @@
 # Port map — SkyPhone-Muse (Phase 0, code-level)
 
+> Historical planning notes. See the [current architecture](ARCHITECTURE.md) and [build instructions](BUILD.md).
+
 Read-only analysis, 2026-12-25. Nothing from either upstream was run,
 built, or executed; this document is based on text reading only.
 
@@ -221,7 +223,7 @@ Disposition is relative to the merged SkyPhone-Muse app.
   support.
 - **Romaji path → survives in principle** (it pre-converts text to ASCII,
   which then flows through the ASCII tier), but it exists for the
-  Japanese hardware IME; priority is Omar's call, not a port blocker.
+  Japanese hardware IME; prioritization was deferred.
 - **The 32-character cap** in SkyPhone's `typeText` is a runner-level
   limit, not a transport limit: `PhoneController`'s own chunking (36-char
   HID chunks upstream) should be re-derived against `keyTap` pacing on
@@ -244,7 +246,7 @@ Do not guess these from the sources; each is checkable at a named phase.
    semantics precisely enough for context menus and the globe-key
    long-press. Plausible from the phase API; unverified. (Phase 3.)
 3. **Frame characteristics on the target phone.** `RemoteDisplayFrame`
-   rate, resolution, and latency on Omar's iPhone 15 Pro Max, and
+   rate, resolution, and latency on the test iPhone, and
    whether OCR-grade text survives at the resolution the Device Hub
    stream delivers (MuseDive caps at 768 px long side; SkyPhone frames
    are native-size — the merged downscale policy is a decision, not a

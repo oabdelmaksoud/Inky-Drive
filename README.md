@@ -1,54 +1,68 @@
-# SkyPhone-Muse
+<p align="center">
+  <img src="Examples/CellUseDemo/App.xcassets/AppIcon.appiconset/Skydive.png" width="94" alt="Inky waveform">
+</p>
+<h1 align="center">Inky</h1>
+<p align="center"><strong>Control your iPhone by voice, one verified step at a time.</strong></p>
+<p align="center">iOS 27+ &nbsp; · &nbsp; Swift &amp; SwiftUI &nbsp; · &nbsp; Developer preview</p>
+<p align="center">
+  <a href="docs/BUILD.md">Build for iPhone</a> &nbsp; · &nbsp;
+  <a href="docs/screenshots/README.md">Screenshots</a> &nbsp; · &nbsp;
+  <a href="docs/cloud-and-control.md">Providers</a> &nbsp; · &nbsp;
+  <a href="docs/SECURITY.md">Privacy &amp; safety</a>
+</p>
 
-Voice/task control of an iPhone by **Muse** — with **no external hardware**
-and **no ChatGPT**.
+<p align="center">
+  <img src="docs/screenshots/on-device.png" width="29%" alt="On this iPhone selected in the wand">
+  &nbsp;
+  <img src="docs/screenshots/chatgpt.png" width="29%" alt="ChatGPT speaking an answer with pause and stop controls">
+  &nbsp;
+  <img src="docs/screenshots/muse.png" width="29%" alt="Muse ready to start a Quiet session">
+</p>
+<p align="center"><sub>Captured on iPhone · Builds 133 and 138 · <a href="docs/screenshots/README.md">See the full gallery</a></sub></p>
 
-SkyPhone-Muse combines the two open-source approaches that each solve half
-the problem:
+Say **“Open Settings, scroll down twice, then scroll back up twice.”** Inky opens the app, checks what changed on screen and uses the new view for the next step. You can pause or stop sharing from Inky.
 
-| Half | Source project | What it provides |
-|---|---|---|
-| Virtual finger | [skydive-ios](https://github.com/JuanQuenga/skydive-ios) ("SkyPhone") | iOS 27 Developer Mode / Device Hub channel, looped back to the phone through an embedded local VPN tunnel, injects taps/swipes/typing with **no ESP32 board** |
-| Muse brain | [musedive-iphone](https://github.com/notef-neighbor/musedive-iphone) ("MuseDive") | A working, device-verified Swift implementation of the Muse gadget link (Noise pairing, SDK token) exposing `phone.screen / tap / type / swipe / open / key / home / back / run` |
+The app runs on the iPhone after setup. A local VPN connects it to the phone’s developer services for taps, typing and scrolling. No external touch hardware or always-on Mac is required. Online assistants still need an internet connection.
 
-SkyPhone-Muse replaces SkyPhone's OpenAI session layer (ChatGPT sign-in,
-WebRTC screen+mic streaming to OpenAI) with MuseDive's Muse gadget link,
-and re-points MuseDive's `PhoneController` output from its Bluetooth HID
-board to SkyPhone's Device Hub touch delivery.
+## Choose an assistant
 
-**Result:** Muse sees the screen (single frame + OCR text, on request —
-not a continuous stream), decides, and the phone taps itself. No board to
-buy, carry, or charge. Nothing goes to OpenAI.
+| Mode | Good for | What the assistant receives |
+| --- | --- | --- |
+| **ChatGPT** | A live conversation while moving between apps | Microphone and screen stream through a signed-in ChatGPT session |
+| **Muse** | Voice calls or Quiet mode with a paired Muse | Speech or messages and requested screen content |
+| **Wand · On this iPhone** | Local commands and on-device reasoning | Requests stay on the device when Muse assistance is off |
+| **Wand · Cloud** | Choosing a model from Claude, Gemini, OpenAI API or OpenRouter | Transcribed requests, visible screen text and completed steps |
 
-## Status
+Use **Wand → Model** to change providers. Cloud connections use your own API key. OpenRouter includes a free-model filter. Availability and limits vary. [Compare provider settings and approval modes](docs/cloud-and-control.md).
 
-Phase 0 — architecture and build plan (see `docs/`). No upstream code has
-been ported yet; the port is Phase 1+ in `docs/BUILD-PLAN.md`.
+## Try it on your phone
 
-## Requirements (inherited from both upstreams)
+1. **Build and sign** with Xcode 27, a physical iPhone running iOS 27 or later and a team with Packet Tunnel access. Follow the [build guide](docs/BUILD.md) to prepare dependencies and generate the Xcode project.
+2. **Pair the phone** in Developer Mode and approve the local VPN. Starting Inky’s VPN can disconnect another VPN.
+3. **Choose a provider.** Check its permissions before sharing. Build 144 puts **Allow sending, buying and deleting** below the main button, with a separate setting for each configured provider.
+4. **Start sharing** and approve the iOS prompt. Try “Open Calculator, clear it and enter 836.” Check the result, then tap **Stop**.
 
-- iPhone on **iOS 27 or later**, Developer Mode enabled
-- Mac with **Xcode 27** for building/signing (no App Store release exists
-  for the Device Hub approach — it is a developer-channel feature)
-- Apple development team that supports the **Network Extensions**
-  capability (for the embedded tunnel)
-- A Muse account + Muse gadget SDK token (gadgets.muse.ai)
-- First pairing is done once on the phone (6-digit Developer Mode code +
-  developer image personalization); after that the Mac is not needed
+> [!IMPORTANT]
+> The screen can include notifications and private messages. Close sensitive apps first. Button recognition can miss icons or unfamiliar labels. Leave automatic approval off for unfamiliar tasks and stay present during testing. [Read the safety guide](docs/SECURITY.md).
 
-## Known constraints
+## How Inky handles interruptions
 
-- Activating the embedded tunnel disconnects other VPNs (incl. Tailscale)
-  for the session.
-- Apple Device Hub interactive sessions may disable microphone/camera
-  input (noted by an Apple engineer and in SkyPhone's testing) — voice
-  input *while* Muse is driving must be tested, not assumed.
-- The app layer must carry its own safety discipline: upstream MuseDive
-  ships with its hard block list empty. SkyPhone-Muse's guardrails are
-  specified in `docs/SECURITY.md` and are part of the build, not an
-  afterthought.
+The capture pipeline keeps the newest waiting frame and rejects stale images. When the foreground app changes, Inky waits for fresh screen evidence and touch readiness. Recovery does not replay the previous gesture. Replies and session status can appear in the Dynamic Island.
 
-## License
+[Architecture](docs/ARCHITECTURE.md) · [Device test results](docs/VERIFICATION.md) · [Changelog](CHANGELOG.md)
 
-Apache License 2.0 (both upstream projects are Apache 2.0).
-See `SOURCES.md` for full attribution.
+## Development
+
+Run the Swift package tests from the repository root on macOS.
+
+```sh
+swift test --jobs 2 --no-parallel
+```
+
+See [Contributing](CONTRIBUTING.md) for focused checks and issue reporting. The generated Xcode project, local signing configuration and pairing data stay outside Git.
+
+## Credits and license
+
+Inky builds on [SkyPhone](https://github.com/anandx/skydive-ios) and [MuseDive for iPhone](https://github.com/notef-neighbor/musedive-iphone). This independent project is unaffiliated with Apple or the assistant providers.
+
+[Apache 2.0](LICENSE) · [Source history](SOURCES.md) · [Notices](NOTICE) · [Third-party licenses and artwork](THIRD_PARTY_NOTICES.md)

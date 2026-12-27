@@ -1,0 +1,22 @@
+name: Feature request
+description: Suggest a workflow or improvement for Inky.
+body:
+  - type: textarea
+    id: use_case
+    attributes:
+      label: What are you trying to do?
+      description: Describe the current limitation with a fictional example. Omit account details and credentials.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: What would success look like?
+      description: Include the provider, expected behavior and how someone could verify it.
+    validations:
+      required: true
+  - type: textarea
+    id: permissions
+    attributes:
+      label: Privacy and control
+      description: What should stay on the phone, and which actions should require confirmation?

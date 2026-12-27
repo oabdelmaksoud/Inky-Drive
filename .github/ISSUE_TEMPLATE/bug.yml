@@ -1,0 +1,32 @@
+name: Bug report
+description: Report a reproducible problem with Inky.
+body:
+  - type: markdown
+    attributes:
+      value: Keep credentials, personal data, pairing details and raw logs out of issues. Report vulnerabilities privately to a maintainer.
+  - type: input
+    id: environment
+    attributes:
+      label: Build and device
+      placeholder: Inky build number, iOS version and iPhone model
+    validations:
+      required: true
+  - type: input
+    id: route
+    attributes:
+      label: Assistant and setup
+      description: Include the provider, approval mode and network type where relevant. Omit identifiers.
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Use a harmless example and mention whether it happens on launch or after the session has been idle.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Expected and observed behavior
+      description: Include the visible outcome and any sanitized error code or stall duration.
+    validations:
+      required: true

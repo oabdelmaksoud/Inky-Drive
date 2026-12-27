@@ -1,5 +1,7 @@
 # Build plan
 
+> Historical planning notes. See the [current architecture](ARCHITECTURE.md) and [build instructions](BUILD.md).
+
 Effort is engineering-days, not hours. The Mac is the build machine;
 nothing in Phases 1–4 can be validated from a cloud VM alone — every
 phase ends with a physical-iPhone check.

@@ -1,0 +1,32 @@
+--- a/Rust/DeviceHubFFI/src/protocol.rs
++++ b/Rust/DeviceHubFFI/src/protocol.rs
+@@ -1049,7 +1049,6 @@
+         let capture_at = next_capture;
+         let display_id = display.id().map(str::to_owned);
+         let capture_enabled = display != ProbeDisplay::Unavailable;
+-        let reopen = capture_failures > 0;
+         let capture = async {
+             tokio::time::sleep_until(capture_at).await;
+             if !capture_enabled {
+@@ -1057,16 +1056,17 @@
+             }
+             let attempt = async {
+                 // LINK-01: include first open in the cancellable capture budget.
+-                // Drop a failed channel before requesting another from the phone.
+-                if reopen { drop(screen.take()); }
+                 if screen.is_none() {
+                     screen = Some(open_screenshot_service(readiness, adapter, handshake).await?);
+                 }
+                 let client = screen.as_mut().ok_or_else(screenshot_service_connection_failed)?;
+                 read_screenshot(client, display_id.as_deref()).await.map(Some)
+             };
+-            tokio::time::timeout(Duration::from_secs(2), attempt).await
+-                .unwrap_or_else(|_| Err(screenshot_service_connection_failed()))
++            let result = tokio::time::timeout(Duration::from_secs(2), attempt).await
++                .unwrap_or_else(|_| Err(screenshot_service_connection_failed()));
++            // Release the old endpoint before geometry checks, input cleanup and retry backoff.
++            if result.is_err() { drop(screen.take()); }
++            result
+         };
+         let mut invalidated = false;
+         let mut drained = false;

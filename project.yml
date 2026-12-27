@@ -1,0 +1,4 @@
+# The regular app and the named VPN build must embed the same provider.
+include:
+  - project-skymuse-vpn.yml
+name: CellUseDemo

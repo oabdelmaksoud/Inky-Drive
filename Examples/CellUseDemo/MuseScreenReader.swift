@@ -1,0 +1,195 @@
+import CoreML
+import MuseLink
+import UIKit
+import Vision
+
+/// Reads text and makes pictures away from the main thread.
+enum MuseScreenReader {
+    /// Throws when reading fails: an empty answer would look like a page with nothing to protect.
+    static func texts(in image: CGImage, compact: Bool = false) async throws -> [MuseText] {
+        try await Task.detached(priority: .userInitiated) {
+            try recognize(compact ? replyImage(image) : image)
+        }.value
+    }
+
+    /// Only for read-only answers. Vision's normalized boxes stay aligned with the full-size grid.
+    /// Touch safety checks always recognize the original pixels.
+    private static func replyImage(_ image: CGImage) -> CGImage {
+        let longest = max(image.width, image.height)
+        guard longest > 1440 else { return image }
+        let scale = 1440 / CGFloat(longest)
+        let size = CGSize(width: (CGFloat(image.width) * scale).rounded(), height: (CGFloat(image.height) * scale).rounded())
+        guard size.width > 0, size.height > 0 else { return image }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        return UIGraphicsImageRenderer(size: size, format: format).image { _ in
+            UIImage(cgImage: image).draw(in: CGRect(origin: .zero, size: size))
+        }.cgImage ?? image
+    }
+
+    /// `size` is the screen in points, so a place in the picture is the same place in a command.
+    static func jpeg(of image: CGImage, size: CGSize) async -> Data? {
+        await Task.detached(priority: .userInitiated) {
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            format.opaque = true
+            return UIGraphicsImageRenderer(size: size, format: format).jpegData(withCompressionQuality: 0.7) { _ in
+                UIImage(cgImage: image).draw(in: CGRect(origin: .zero, size: size))
+            }
+        }.value
+    }
+
+    /// Count only labels in the keypad itself, excluding any digit in the result display.
+    /// Vision sometimes misses the clear key after AC becomes C, so allow an operator
+    /// to locate the same grid. Positions select crops and never supply a missing label.
+    static func calculatorKeys(in image: CGImage, seen: [MuseText]) async -> [MuseText] {
+        let width = CGFloat(image.width), height = CGFloat(image.height)
+        guard height > width, !Task.isCancelled else { return [] }
+        let dx: CGFloat = 0.235, dy = 0.227 * width / height
+        let middle: CGFloat = 0.382
+        let anchors = seen.compactMap { text -> CGFloat? in
+            let p = text.center
+            switch text.text.uppercased() {
+            case "AC", "АC", "AС", "АС", "C", "С":
+                return abs(p.x - middle) < 0.03 ? p.y : nil
+            case "%": return abs(p.x - (middle + dx)) < 0.03 ? p.y : nil
+            case "+/_", "+/−", "+/-", "±":
+                return abs(p.x - (middle - dx)) < 0.03 ? p.y - 4 * dy : nil
+            default: return nil
+            }
+        }
+        guard let top = anchors.first(where: { (0.35...0.51).contains($0) }) else { return [] }
+        var found: [MuseText] = []
+        var missing: [(String, CGPoint)] = []
+        for (row, line) in ["789", "456", "123", " 0 "].enumerated() {
+            for (column, key) in line.enumerated() where key != " " {
+                let x = middle + CGFloat(column - 1) * dx
+                let y = top + CGFloat(row + 1) * dy
+                let nearby = seen.filter { abs($0.center.x - x) < dx * 0.17 && abs($0.center.y - y) < dy * 0.17 }
+                if let hit = nearby.first(where: { $0.text == String(key) }) {
+                    found.append(hit)
+                } else if nearby.isEmpty {
+                    missing.append((String(key), CGPoint(x: x, y: y)))
+                }
+            }
+        }
+        guard found.count >= 3 else { return [] }
+        let extra = await Task.detached(priority: .userInitiated) { [missing] in
+            let symbols = calculatorSymbols(in: image, top: top, middle: middle, dx: dx, dy: dy)
+            return symbols + missing.compactMap { expected, point -> MuseText? in
+                let side = width * 0.14
+                let rect = CGRect(x: point.x * width - side / 2, y: point.y * height - side / 2,
+                                  width: side, height: side).integral
+                guard let tile = image.cropping(to: rect) else { return nil }
+                let request = VNRecognizeTextRequest()
+                request.recognitionLevel = .fast
+                request.usesLanguageCorrection = false
+                request.recognitionLanguages = ["en-US"]
+                do { try perform(request, on: tile) } catch { return nil }
+                guard let items = request.results, items.count == 1,
+                      let digit = items[0].topCandidates(1).first, digit.confidence >= 0.9,
+                      digit.string == expected else { return nil }
+                let b = items[0].boundingBox
+                let box = CGRect(x: (rect.minX + b.minX * rect.width) / width,
+                                 y: (rect.minY + (1 - b.maxY) * rect.height) / height,
+                                 width: b.width * rect.width / width, height: b.height * rect.height / height)
+                guard box.contains(point) else { return nil }
+                return MuseText(digit.string, box)
+            }
+        }.value
+        return Task.isCancelled ? [] : found + extra
+    }
+
+    /// Small, isolated symbols often disappear from full-screen OCR. Match the
+    /// ink of each key on this frame only, including the distinction between C
+    /// and AC. Each row is a 16-bit mask, top to bottom, low bit at the left.
+    private static func calculatorSymbols(in image: CGImage, top: CGFloat, middle: CGFloat,
+                                          dx: CGFloat, dy: CGFloat) -> [MuseText] {
+        let shapes: [(String, [UInt16])] = [
+            ("C",  [0,0,0,0,384,1984,1120,32,32,1120,1984,384,0,0,0,0]),
+            ("AC", [0,0,0,0,3088,15920,8504,296,376,9084,16068,3072,0,0,0,0]),
+            ("%",  [0,0,0,32,1136,592,848,368,3200,2752,6720,3616,1024,0,0,0]),
+            ("÷",  [0,0,0,0,0,256,0,4064,2016,0,256,0,0,0,0,0]),
+            ("×",  [0,0,0,0,0,1120,704,384,896,1600,1056,0,0,0,0,0]),
+            ("−",  [0,0,0,0,0,0,0,2016,4064,0,0,0,0,0,0,0]),
+            ("+",  [0,0,0,0,256,256,256,2016,4064,256,256,256,0,0,0,0]),
+            ("=",  [0,0,0,0,0,0,2016,0,0,2016,0,0,0,0,0,0])
+        ]
+        let width = CGFloat(image.width), height = CGFloat(image.height), side = width * 0.14
+        let operators = ["÷", "×", "−", "+", "="]
+        let keys = [("C", 0, 0), ("%", 1, 0)] + operators.enumerated().map { ($0.element, 2, $0.offset) }
+        // Register crops to the standard portrait grid when OCR is within a few pixels.
+        // The actual key color and glyph must still match on this frame.
+        let origin = abs(top - 0.465) < 0.008 ? 0.465 : top
+        let step = abs(dy - 0.105) < 0.001 ? 0.105 : dy
+        return keys.compactMap { expected, column, row -> MuseText? in
+            let x = middle + CGFloat(column) * dx, y = origin + CGFloat(row) * step
+            let rect = CGRect(x: x * width - side / 2, y: y * height - side / 2, width: side, height: side).integral
+            guard let tile = image.cropping(to: rect) else { return nil }
+            var pixels = [UInt8](repeating: 0, count: 16 * 16 * 4)
+            let rendered = pixels.withUnsafeMutableBytes { bytes -> Bool in
+                guard let context = CGContext(data: bytes.baseAddress, width: 16, height: 16,
+                    bitsPerComponent: 8, bytesPerRow: 64, space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+                context.interpolationQuality = .high
+                context.draw(tile, in: CGRect(x: 0, y: 0, width: 16, height: 16))
+                return true
+            }
+            guard rendered else { return nil }
+            var rows = [UInt16](repeating: 0, count: 16), background = 0
+            for i in 0..<256 {
+                let r = Int(pixels[i*4]), g = Int(pixels[i*4+1]), b = Int(pixels[i*4+2])
+                if column == 2 ? b > 95 : r > 145 {
+                    rows[i / 16] |= 1 << (i % 16)
+                } else if column == 2 ? r > 225 && (110...190).contains(g) && b < 50 :
+                            (70...130).contains(r) && (70...130).contains(g) && (70...130).contains(b) {
+                    background += 1
+                }
+            }
+            guard background > 180 else { return nil }
+            // OCR anchors jitter slightly, so permit one row of translation.
+            let ranked = shapes.map { label, shape in
+                let distance = (-1...1).map { shift in
+                    (1..<15).reduce(0) { sum, i in sum + (rows[i + shift] ^ shape[i]).nonzeroBitCount }
+                }.min() ?? 256
+                return (label, distance)
+            }.sorted { $0.1 < $1.1 }
+            let (label, distance) = ranked[0]
+            let count = rows.reduce(0) { $0 + $1.nonzeroBitCount }
+            guard distance * 4 <= count, distance < ranked[1].1,
+                  label == expected || (expected == "C" && label == "AC") else { return nil }
+            return MuseText(label, CGRect(x: x - 0.05, y: y - dy * 0.21, width: 0.1, height: dy * 0.42))
+        }
+    }
+
+    private static func recognize(_ image: CGImage) throws -> [MuseText] {
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.usesLanguageCorrection = true
+        request.automaticallyDetectsLanguage = true
+        let supported = (try? request.supportedRecognitionLanguages()) ?? []
+        let preferred = (Locale.preferredLanguages + ["ar", "ja"]).compactMap { wanted in
+            supported.first { $0.split(separator: "-").first == wanted.split(separator: "-").first }
+        }
+        request.recognitionLanguages = (["en-US"] + preferred).reduce(into: [String]()) { list, language in
+            if !list.contains(language) { list.append(language) }
+        }
+        try perform(request, on: image)
+        return (request.results ?? []).compactMap { item in
+            guard let best = item.topCandidates(1).first, best.confidence >= 0.3 else { return nil }
+            let box = item.boundingBox
+            return MuseText(best.string, CGRect(x: box.minX, y: 1 - box.maxY, width: box.width, height: box.height))
+        }
+    }
+
+    private static func perform(_ request: VNRecognizeTextRequest, on image: CGImage) throws {
+        // iOS refuses graphics work from an app that is behind another one, and Muse always works from there.
+        for (stage, devices) in try request.supportedComputeStageDevices {
+            let usable = devices.first { if case .neuralEngine = $0 { true } else { false } }
+                ?? devices.first { if case .cpu = $0 { true } else { false } }
+            if let usable { request.setComputeDevice(usable, for: stage) }
+        }
+        try VNImageRequestHandler(cgImage: image, orientation: .up).perform([request])
+    }
+}

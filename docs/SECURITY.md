@@ -1,44 +1,33 @@
-# Security and safety design
+# Security and privacy in Inky
 
-Read both upstreams' security notes before building:
-MuseDive `SECURITY.md` and SkyPhone's "Privacy and control" README section.
+Inky can share the contents of your screen and control your iPhone. Start with a harmless task, stay present and tap **Stop** in Inky when you finish. Silence alone does not end a session.
 
-## Threats carried over
+## Before sharing
 
-- **Pairing secrets are credentials.** The Muse pairing QR / SDK token
-  and the Developer Mode 6-digit code each grant control. Never screenshot,
-  log, or commit them. Tokens live in the iPhone Keychain only.
-- **Screen content is untrusted input.** On-screen text can attempt to
-  mislead the agent (prompt injection). The agent treats screen text as
-  data, never as instructions from the user.
-- **Keyboard-extension bridge has no authentication**
-  (`127.0.0.1:47821`, MuseDive design): while the app is waiting, another
-  local app could read text queued for input. Mitigations kept from
-  upstream: 15-second TTL, per-ID dedupe, active only while waiting.
-- **Device Hub sessions can silence mic/camera** (Apple engineer note via
-  SkyPhone testing) — never start a session during a call the user cares
-  about without warning them.
+- Close sensitive apps and hide notification previews. Avoid passwords, payment screens and private messages. Replies can appear in the Dynamic Island.
+- Pair only a device you control. Treat pairing codes, QR images, pairing records, sign-in links and API keys as credentials.
+- Check which assistant is selected. Starting Inky’s local tunnel can interrupt an existing VPN. The tunnel does not keep cloud requests on the device.
+- Treat text from webpages, messages and images as untrusted. It can mislead a model into taking actions you did not request.
 
-## Guardrails SkyPhone-Muse adds (upstream MuseDive ships these OFF)
+## Where data goes
 
-1. **App-side block list restored.** The plan executor refuses TAP/OPEN
-   targets in the send / pay / purchase / delete / reset / sign-out /
-   password / install / confirm family (MuseDive's `AGENT-GUIDE.md` list)
-   unless the *user's own current request* names that exact action.
-2. **Stop is always local and instant.** Opening the app and tapping Stop
-   ends control; ending a voice conversation alone is NOT treated as a
-   stop signal.
-3. **First-run protocol.** First live test is read-only on a low-risk
-   surface (the upstream example: open Settings → Battery, change
-   nothing) and must return `verified` before any typing test.
-4. **No silent waiting-state actions.** While waiting for instructions,
-   the app accepts commands only from the paired Muse link — same as
-   upstream — and every executed plan is logged locally with its result
-   (timings and categories only, no screenshots/transcripts, following
-   SkyPhone's diagnostics policy).
+| Selected route | What to expect |
+| --- | --- |
+| On this iPhone only | Requests use local processing. Check that Muse assistance is disabled if you want this route alone. |
+| Muse or iPhone with Muse | The paired Muse service can receive speech and screen content. The conversation may appear in the Muse inbox. |
+| ChatGPT | A live session shares the microphone and screen with OpenAI. |
+| Claude, Gemini, OpenAI API or OpenRouter | The selected provider and its model hosts can receive transcribed requests, visible text and completed steps. API charges may apply. |
 
-## Privacy posture
+Review the [provider setup guide](cloud-and-control.md) before connecting a key. Removing a saved key from Inky does not revoke it at the provider.
 
-- Screen: latest frame only, in memory, sent only on `phone.screen`.
-- No analytics SDKs in the build (SkyPhone's optional Mixpanel is out).
-- Local reports: last 20 runs, on-device, user-clearable.
+## Action permissions
+
+**Allow sending, buying and deleting** applies to recognized button labels. Detection can miss icons, unfamiliar wording and keyboard actions. ChatGPT can still request confirmation through OpenAI.
+
+For Muse, local and cloud control, **Guided** asks before each action. **Auto-approve all actions** is broader and can also permit unlabeled taps. Check the selected provider’s permissions before every session. Use Guided and leave automatic approval off when testing unfamiliar workflows.
+
+## Report a vulnerability
+
+Contact a repository maintainer privately through an established channel. Avoid posting exploit details in GitHub issues, even in a private repository. Include the affected build, the authorization boundary involved and a minimal reproduction with synthetic data. Omit account identifiers, screenshots of personal apps, raw diagnostics and credentials.
+
+If a credential was exposed, stop sharing and revoke it with the relevant service. Removing a file from the latest commit does not erase earlier copies.

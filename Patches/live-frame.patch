@@ -1,0 +1,292 @@
+--- a/Rust/DeviceHubFFI/src/protocol.rs
++++ b/Rust/DeviceHubFFI/src/protocol.rs
+@@ -852,6 +852,190 @@
+ 
+ include!("foreground.rs");
+ 
++// The local sharing picker supplies pixels only. Paired input, display selection,
++// orientation and foreground validation remain owned by the control loop.
++mod live_png {
++    use crate::png::{PngDimensions, validate_png};
++    use std::{
++        sync::Mutex,
++        time::{Duration, Instant},
++    };
++    use tokio::sync::Notify;
++
++    use std::sync::atomic::{AtomicU64, Ordering};
++    static COUNT: AtomicU64 = AtomicU64::new(0);
++
++    /// Count only images released to the normal authenticated display pipeline.
++    #[unsafe(no_mangle)]
++    pub extern "C" fn skyphone_live_png_count() -> u64 {
++        COUNT.load(Ordering::Relaxed)
++    }
++
++    pub(super) fn published() {
++        COUNT.fetch_add(1, Ordering::Relaxed);
++    }
++
++    static READY: Notify = Notify::const_new();
++    static SLOT: Mutex<Slot> = Mutex::new(Slot {
++        owner: 0,
++        generation: 0,
++        pending: None,
++        last: None,
++    });
++    const AGE: Duration = Duration::from_millis(350);
++
++    struct Slot {
++        owner: u64,
++        generation: u64,
++        pending: Option<(Vec<u8>, PngDimensions, Instant)>,
++        last: Option<Instant>,
++    }
++
++    impl Slot {
++        fn clear(&mut self) {
++            self.generation = self.generation.wrapping_add(1);
++            self.pending = None;
++            // An interruption must not undo a handoff barrier that is still active.
++            self.last = self.last.filter(|deadline| *deadline > Instant::now());
++        }
++
++        fn take(&mut self, expected: PngDimensions) -> Option<(Vec<u8>, Stamp)> {
++            let (pixels, dimensions, at) = self.pending.take()?;
++            (dimensions == expected && at.elapsed() <= AGE)
++                .then_some((pixels, Stamp(self.generation, at)))
++        }
++    }
++
++    pub(super) struct Stamp(u64, Instant);
++    impl Stamp {
++        pub(super) fn valid(&self) -> bool {
++            SLOT.lock()
++                .is_ok_and(|slot| slot.generation == self.0 && self.1.elapsed() <= AGE)
++        }
++    }
++
++    pub(super) struct Receiver(u64);
++    impl Receiver {
++        pub(super) fn new() -> Self {
++            let Ok(mut slot) = SLOT.lock() else {
++                return Self(0);
++            };
++            slot.clear();
++            slot.owner = slot.generation.max(1);
++            Self(slot.owner)
++        }
++        pub(super) fn handoff(&self) {
++            if let Ok(mut slot) = SLOT.lock() {
++                if slot.owner == self.0 {
++                    slot.clear();
++                    // Reject late deliveries still being encoded before an app transition or input.
++                    slot.last = Some(Instant::now() + Duration::from_millis(200));
++                }
++            }
++        }
++
++        pub(super) async fn next(
++            &self,
++            expected: Option<PngDimensions>,
++        ) -> (Vec<u8>, PngDimensions, Stamp) {
++            let Some(dim) = expected else {
++                return std::future::pending().await;
++            };
++            loop {
++                if let Ok(mut slot) = SLOT.lock() {
++                    if slot.owner == self.0 {
++                        if let Some((pixels, stamp)) = slot.take(dim) {
++                            return (pixels, dim, stamp);
++                        }
++                    }
++                }
++                READY.notified().await;
++            }
++        }
++        pub(super) fn warm(&self) -> bool {
++            SLOT.lock().is_ok_and(|slot| {
++                slot.owner == self.0 && slot.last.is_some_and(|t| t.elapsed() <= AGE)
++            })
++        }
++    }
++    impl Drop for Receiver {
++        fn drop(&mut self) {
++            if let Ok(mut slot) = SLOT.lock() {
++                if slot.owner == self.0 {
++                    slot.clear();
++                    slot.owner = 0;
++                }
++            }
++        }
++    }
++
++    /// Copies the newest complete frame, or invalidates all outstanding frames on stop/gap.
++    /// # Safety
++    /// A non-null pointer must be readable for len bytes for the duration of this call.
++    #[unsafe(no_mangle)]
++    pub unsafe extern "C" fn skyphone_live_png(bytes: *const u8, len: usize) {
++        let at = Instant::now();
++        let generation = {
++            let Ok(mut slot) = SLOT.lock() else { return };
++            if bytes.is_null() || len == 0 {
++                slot.clear();
++                return;
++            }
++            if slot.owner == 0 || len > 24 * 1024 * 1024 {
++                return;
++            }
++            slot.generation
++        };
++        // SAFETY: the caller holds the buffer until this synchronous copy returns.
++        let png = unsafe { std::slice::from_raw_parts(bytes, len) };
++        let Ok(dim) = validate_png(png) else { return };
++        let pixels = png.to_vec();
++        let Ok(mut slot) = SLOT.lock() else { return };
++        if slot.generation != generation || slot.last.is_some_and(|t| t >= at) || at.elapsed() > AGE
++        {
++            return;
++        }
++        slot.pending = Some((pixels, dim, at));
++        slot.last = Some(at);
++        drop(slot);
++        READY.notify_one();
++    }
++
++    #[test]
++    fn one_shot_only_for_recent_matching_display() {
++        let dim = PngDimensions {
++            width: 1290,
++            height: 2796,
++        };
++        let mut slot = Slot {
++            owner: 1,
++            generation: 1,
++            pending: None,
++            last: None,
++        };
++        slot.pending = Some((vec![1], dim, Instant::now() - Duration::from_secs(1)));
++        assert!(slot.take(dim).is_none());
++        slot.pending = Some((vec![2], dim, Instant::now()));
++        assert!(
++            slot.take(PngDimensions {
++                width: 2796,
++                height: 1290
++            })
++            .is_none()
++        );
++        slot.pending = Some((vec![3], dim, Instant::now()));
++        assert_eq!(slot.take(dim).unwrap().0, vec![3]);
++        assert!(slot.take(dim).is_none());
++        let barrier = Instant::now() + Duration::from_secs(1);
++        slot.last = Some(barrier);
++        slot.pending = Some((vec![4], dim, Instant::now()));
++        slot.clear();
++        assert_eq!(slot.last, Some(barrier));
++        assert!(slot.take(dim).is_none());
++    }
++}
++
++
+ // Phone Probe: PNG capture and authenticated input share one owned session.
+ // The capture future is retained while input is serviced, never restarted by a tap.
+ include!("cellular-restart.rs");
+@@ -932,6 +1116,8 @@
+     let mut reopen_geometry = None;
+     let mut geometry_repairs = GeometryRepairs::startup(startup_repair);
+     let mut capture_failures = 0;
++    let live = live_png::Receiver::new();
++    let mut paired_dimensions = None;
+     let foreground = Foreground {
+         adapter: adapter.clone(),
+         port: handshake.services.get(ictl_ax::SERVICE).map(|service| service.port),
+@@ -1047,6 +1233,7 @@
+             }
+         }
+         let capture_at = next_capture;
++        let expected = paired_dimensions;
+         let display_id = display.id().map(str::to_owned);
+         let capture_enabled = display != ProbeDisplay::Unavailable;
+         // These futures are polled serially by select. Only a waiting timer can
+@@ -1055,10 +1242,16 @@
+         let capture = async {
+             tokio::time::sleep_until(capture_at).await;
+             if !capture_enabled {
+-                return Ok(None);
++                return Ok((None, None));
+             }
+             read_started.store(true, std::sync::atomic::Ordering::Relaxed);
++            let started = std::sync::atomic::AtomicBool::new(false);
+             let attempt = async {
++                // Let a live producer deliver its next frame before requesting a paired still.
++                if expected.is_some() && live.warm() {
++                    tokio::time::sleep(Duration::from_millis(145)).await;
++                }
++                started.store(true, std::sync::atomic::Ordering::Relaxed);
+                 // LINK-01: include first open in the cancellable capture budget.
+                 if screen.is_none() {
+                     screen = Some(open_screenshot_service(readiness, adapter, handshake).await?);
+@@ -1066,10 +1259,18 @@
+                 let client = screen.as_mut().ok_or_else(screenshot_service_connection_failed)?;
+                 read_screenshot(client, display_id.as_deref()).await.map(Some)
+             };
+-            let result = tokio::time::timeout(Duration::from_secs(2), attempt).await
+-                .unwrap_or_else(|_| Err(screenshot_service_connection_failed()));
+-            // Release the old endpoint before geometry checks, input cleanup and retry backoff.
+-            if result.is_err() { drop(screen.take()); }
++            let result = tokio::select! {
++                biased;
++                (bytes, dim, stamp) = live.next(expected) => Ok((Some((bytes, dim)), Some(stamp))),
++                still = tokio::time::timeout(Duration::from_secs(2), attempt) =>
++                    still.unwrap_or_else(|_| Err(screenshot_service_connection_failed()))
++                        .map(|frame| (frame, None)),
++            };
++            // A cancelled still read can leave an orphaned reply. Never reuse that channel.
++            if result.is_err() || (started.load(std::sync::atomic::Ordering::Relaxed)
++                && matches!(result, Ok((_, Some(_))))) {
++                drop(screen.take());
++            }
+             result
+         };
+         let mut invalidated = false;
+@@ -1082,6 +1283,7 @@
+                 _ = park.changed() => break 'probe Ok(()),
+                 (monitor, ready) = &mut foreground => {
+                     foreground.set(monitor.next_change());
++                    live.handoff();
+                     foreground_ready = ready;
+                     invalidated = true;
+                     if ready && !read_started.load(std::sync::atomic::Ordering::Relaxed) {
+@@ -1129,6 +1331,7 @@
+                     };
+                     match tokio::time::timeout(Duration::from_secs(2), delivery).await {
+                         Ok(Ok(())) => {
++                            live.handoff();
+                             if !input_suspended { repairs = 0; }
+                             last_input = tokio::time::Instant::now();
+                             continue;
+@@ -1153,8 +1356,15 @@
+                     reopen_geometry = repair;
+                     next_capture = tokio::time::Instant::now() + Duration::from_millis(65);
+                     let display_changed = display != next_display;
++                    if display_changed {
++                        live.handoff();
++                        paired_dimensions = None;
++                    }
++                    let mut shared = false;
+                     let frame = match outcome {
+-                        Ok(frame) => {
++                        Ok((frame, stamp)) => {
++                            shared = stamp.is_some();
++                            let frame = frame.filter(|_| stamp.is_none_or(|stamp| stamp.valid()));
+                             if frame.is_some() { capture_failures = 0; }
+                             frame.filter(|(_, dimensions)|
+                                 !display_changed && probe_orientation_matches(*dimensions, &previous_orientation, &after))
+@@ -1180,6 +1390,7 @@
+                         if let Err(failure) = publish_probe_screenshot(emitter, screenshot, dimensions, &after) {
+                             break 'probe Err(failure);
+                         }
++                        if shared { live_png::published(); } else { paired_dimensions = Some(dimensions); }
+                         geometry_repairs.published();
+                         if input_suspended && !repair_input {
+                             controls.enable_input();

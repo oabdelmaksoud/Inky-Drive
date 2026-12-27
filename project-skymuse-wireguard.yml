@@ -1,0 +1,17 @@
+include:
+  - project-skymuse-vpn.yml
+name: SkyMuseWireGuard
+targets:
+  CellUseDemo:
+    sources:
+      - path: WireGuardLoop/LICENSE-BoringTun.txt
+        buildPhase: resources
+      - path: WireGuardLoop/THIRD-PARTY.txt
+        buildPhase: resources
+  SkyMuseTunnel:
+    sources:REPLACE:
+      - path: WireGuardLoop/PacketTunnelProvider.swift
+    settings:
+      base:
+        SWIFT_OBJC_BRIDGING_HEADER: WireGuardLoop/smwg.h
+        OTHER_LDFLAGS: '$(inherited) "$(SRCROOT)/WireGuardLoop/target/aarch64-apple-ios/release/libsmwg.a"'

@@ -1,0 +1,16 @@
+include:
+  - project-skymuse-base.yml
+name: SkyMuseWireGuardCheck
+targets:
+  CellUseDemo:
+    sources:
+      - path: WireGuardLoop/LICENSE-BoringTun.txt
+        buildPhase: resources
+      - path: WireGuardLoop/THIRD-PARTY.txt
+        buildPhase: resources
+    settings:
+      configs:
+        Debug:
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) SKYMUSE_WG_CHECK SKYMUSE_OWN_VPN"
+          GCC_PREPROCESSOR_DEFINITIONS: "$(inherited) SKYMUSE_WG_CHECK=1"
+          OTHER_LDFLAGS: '$(inherited) "$(SRCROOT)/WireGuardLoop/target/aarch64-apple-ios/release/libsmwg.a"'
