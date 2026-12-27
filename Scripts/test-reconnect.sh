@@ -116,8 +116,9 @@ struct Frame {
     var metadata = Metadata()
 }
 @MainActor final class Tunnel {
-    enum Status { case connected, disconnected }
+    enum Status { case connected, disconnecting, disconnected }
     var status = Status.connected
+    var manualStartGeneration: UInt64 = 0
     var calls = 0
     var hasEmbeddedProvider = true
     var recover: (() -> Void)?
@@ -132,7 +133,8 @@ struct Frame {
         renewal()
         return true
     }
-    func recoverInterruptedStart() async throws -> Bool {
+    func recoverInterruptedStart(eligible: @MainActor () -> Bool) async throws -> Bool {
+        guard eligible() else { return false }
         recoveries += 1
         guard let recover else { return false }
         recover()
@@ -878,7 +880,51 @@ enum DeviceHubError { case developerImageUnavailable, developerImageIncompatible
             if mode == "rejectDuringRecovery" { precondition(phone.restarts == 1) } // only the initial browser refresh
             precondition(phone.localConnection.recoveries == 1)
         }
-        print("Discovery and preparation deadlines, overlap, cancellation, cleanup, reconnect, repeated screenshot sessions and landscape frame freshness passed")
+        // A brief status transition at the discovery deadline can settle on its
+        // own. Stop, another profile, or a verification failure always wins.
+        ContinuousClock.interval = .milliseconds(100)
+        for mode in ["settled", "stopped", "expired", "alternate", "rejected", "failed", "background", "cancel", "changed"] {
+            let phone = ProbeModel()
+            phone.discoveryActive = true
+            phone.verificationResult = (1, "started")
+            phone.localConnection.status = .disconnecting
+            phone.localConnection.usingExistingRoute = mode == "alternate"
+            phone.immediateResult = "succeeded"
+            phone.localConnection.recover = { [unowned phone] in
+                precondition(mode == "settled" && phone.localConnection.status == .connected)
+            }
+            let start = ContinuousClock.now
+            ContinuousClock.tick = {
+                guard start.duration(to: ContinuousClock.now) == .milliseconds(5300) else { return }
+                switch mode {
+                case "settled": phone.localConnection.status = .connected
+                case "stopped": phone.discoveryActive = false
+                case "expired": phone.localConnection.status = .disconnected
+                case "changed": phone.localConnection.manualStartGeneration += 1
+                case "rejected", "failed": phone.verificationResult = (2, mode)
+                case "background": phone.backgrounded = true
+                case "cancel": withUnsafeCurrentTask { $0?.cancel() }
+                default: break
+                }
+            }
+            let attempt = Task { @MainActor in try await phone.waitForPhone(target) }
+            do {
+                try await attempt.value
+                precondition(mode == "settled" && phone.readyToStream)
+            } catch is CancellationError { precondition(mode == "cancel") }
+              catch DiscoveryIssue.verificationRejected { precondition(mode == "rejected") }
+              catch DiscoveryIssue.verificationFailed { precondition(mode == "failed") }
+              catch DiscoveryIssue.vpnDisconnected {
+                precondition(["stopped","expired","alternate","background","changed"].contains(mode))
+            }
+            let elapsed = start.duration(to: ContinuousClock.now)
+            precondition(elapsed <= .milliseconds(6200) && (mode != "expired" || elapsed == .milliseconds(6200)))
+            precondition(phone.localConnection.calls == 0 && phone.localConnection.renewals == 0)
+            precondition(phone.localConnection.recoveries == (mode == "settled" ? 1 : 0))
+            precondition(phone.connects == (mode == "settled" ? 1 : 0))
+            ContinuousClock.tick = nil
+        }
+        print("Discovery and preparation deadlines, VPN transition safety, overlap, cancellation, cleanup, reconnect, repeated screenshot sessions and landscape frame freshness passed")
     }
 }
 SWIFT

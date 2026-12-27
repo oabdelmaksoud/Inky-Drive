@@ -203,14 +203,17 @@ public final class CellUseTunnelController {
 
     /// Recover a tunnel lost during an active connection request. Never create,
     /// enable, or rewrite a profile, or reverse an explicit disconnect.
-    public func recoverInterruptedStart() async throws -> Bool {
+    public func recoverInterruptedStart(eligible: @MainActor () -> Bool = { true }) async throws -> Bool {
         try checkCancellation()
-        guard sharedRoute == nil, !busy, let manager else { return false }
+        guard sharedRoute == nil, !busy, let manager, eligible() else { return false }
         busy = true
         defer { busy = false }
+        // A preference reload can outlive a stop or another route transition.
+        // Only an already interrupted start can request the existing single restart.
+        let interrupted = manager.connection.status == .disconnected
         try await manager.loadFromPreferences()
         try checkCancellation()
-        guard manager.isEnabled, !manager.isOnDemandEnabled,
+        guard eligible(), manager.isEnabled, !manager.isOnDemandEnabled,
               let tunnel = manager.protocolConfiguration as? NETunnelProviderProtocol,
               tunnel.providerBundleIdentifier == providerBundleIdentifier,
               (try? TunnelConfiguration(providerValues:tunnel.providerConfiguration)) == .standard
@@ -219,12 +222,12 @@ public final class CellUseTunnelController {
         case .connected: return true
         case .disconnected:
             // Automatic recovery has no current user decision.
-            guard try ExistingLocalRoute.activeTunnels().isEmpty else { return false }
+            guard interrupted, try ExistingLocalRoute.activeTunnels().isEmpty else { return false }
             try manager.connection.startVPNTunnel()
         case .connecting, .reasserting: break
         default: return false
         }
-        try await waitUntilConnected(manager)
+        try await waitUntilConnected(manager, eligible: eligible)
         return true
     }
 

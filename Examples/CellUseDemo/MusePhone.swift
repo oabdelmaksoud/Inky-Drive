@@ -110,6 +110,19 @@ import UIKit
         guard !isPaused else { return .fail(Self.paused) }
         guard running == nil else { return .fail("another action is in progress") }
         #if DEBUG
+        if InkyTrial.current == .navigation {
+            switch command {
+            case .screen(image: false, upload: false): break
+            case .run(let plan) where plan.steps.count == 1 && plan.exactLabels:
+                switch plan.steps[0] {
+                case .open(let names) where names.map(InkyRoutine.key) == ["settings"] && times.steps["step open"] == nil: break
+                case .tap(let names) where names.map(InkyRoutine.key) == ["general"] && times.steps["step tap"] == nil: break
+                case .see(let names) where names.count == 1 && ["about", "software update"].contains(InkyRoutine.key(names[0])): break
+                default: return .fail("Only the Settings navigation check is enabled.")
+                }
+            default: return .fail("Only the Settings navigation check is enabled.")
+            }
+        }
         if AppleAssistant.calculatorCheck {
             switch command {
             case .screen(image: false, upload: false): break
@@ -581,6 +594,13 @@ import UIKit
             labelRisk = safety.refusal(tapOn: label) != nil
             let found = exactLabels ? look.exactButtons(label) : look.tapMatches(label)
             #if DEBUG
+            if InkyTrial.current == .navigation {
+                let page = look.texts.map { InkyRoutine.key($0.text) }
+                guard page.contains("settings"), page.contains("general"), found.count == 1,
+                      !page.contains("about") else {
+                    throw MuseCommandError("Settings root could not be verified.")
+                }
+            }
             if AppleAssistant.calculatorCheck {
                 guard AppleWork.visibleCalculatorKeypad(look.planningTexts.map(\.text)),
                       found.count == 1, look.calculatorKeys.contains(found[0]) else {

@@ -21,6 +21,11 @@ public struct AppleBusy: Error { public init() {} }
 /// Carries out one spoken request with as few questions to Apple's model as possible.
 @MainActor
 public struct AppleWork {
+    /// Includes malformed requests so no other planner can execute a partial check.
+    public static func isScreenCheck(_ words: String) -> Bool {
+        AppleScreenCheck.recognizes(words)
+    }
+
     public static func visibleCalculatorKeypad(_ labels: [String]) -> Bool {
         AppleCheck.visibleKeypad(labels, remaining: [])
     }
@@ -125,6 +130,12 @@ public struct AppleWork {
 
     private func execute(_ request: String) async throws -> Result {
         try Task.checkCancellation()
+        if mind.onDevice, Self.isScreenCheck(request) {
+            guard let check = AppleScreenCheck(request) else {
+                return .said("Name one app, then a page to tap, and end with a label to check.")
+            }
+            return .said(try await runCheck(check))
+        }
         // Speech recognition may have delivered "In Calculator" as a separate
         // utterance. Never assume that earlier request put us on a keypad.
         let arithmeticRequest = request.replacingOccurrences(
@@ -274,6 +285,36 @@ public struct AppleWork {
                 return .said(try await change(rest, texts, taps))
             }
         } catch is Tired { return .said(Self.tired) }
+    }
+
+    private func runCheck(_ check: AppleScreenCheck) async throws -> String {
+        var page = [String]()
+        for (index, step) in check.steps.enumerated() {
+            try Task.checkCancellation()
+            progress("Step \(index + 1) of \(check.steps.count)")
+            if case .tap(let labels) = step {
+                let target = labels[0]
+                if !page.contains(target) { page = try await observeAgain().map(MuseText.fold) }
+                guard page.filter({ $0 == target }).count == 1 else {
+                    return "I couldn’t identify a unique button, so I stopped."
+                }
+                if check.restored(at: index, page: page) { continue }
+            }
+            // The phone independently checks exact labels immediately before input.
+            // A see step only waits for fresh evidence. It can never become a tap.
+            let result = try await act(MusePlan(steps: [step], exactLabels: true))
+            if isProtected(result) { return Self.protected }
+            guard result.worked, result.settled == true else {
+                return "I couldn’t confirm step \(index + 1), so I stopped."
+            }
+            page = result.texts.map(MuseText.fold)
+            if case .see(let labels) = step, page.filter({ $0 == labels[0] }).count != 1 {
+                return "I couldn’t confirm one exact match on screen."
+            }
+            if case .tap = step, result.screenChanged != true { return Self.uncertain }
+            if case .scroll = step, result.screenChanged != true { return Self.uncertain }
+        }
+        return Self.done
     }
 
     /// Taps its way to the page. Returns what the page shows, the text that couldn't be found, and the taps.

@@ -240,14 +240,39 @@ enum PreparationStep: UInt8 {
                                  check:check, progress:progress, afterSnapshot:nil)
         } catch DiscoveryIssue.vpnDisconnected {
             try Task.checkCancellation()
-            guard !preparingImage, canStart, !backgrounded, !closing, !hasSession, !connecting,
-                  lastFailure != .peerAuthenticationFailed, lastFailure != .pairingRejected
-            else { throw DiscoveryIssue.vpnDisconnected }
-            let beforeRecovery = await verification(for: selected.id.rawValue)?.0 ?? 0
+            let generation = localConnection.manualStartGeneration
+            func eligible() -> Bool {
+                !preparingImage && canStart && !backgrounded && !closing && !hasSession && !connecting &&
+                    lastFailure != .peerAuthenticationFailed && lastFailure != .pairingRejected &&
+                    localConnection.hasEmbeddedProvider && !localConnection.usingExistingRoute &&
+                    localConnection.manualStartGeneration == generation
+            }
+            guard eligible() else { throw DiscoveryIssue.vpnDisconnected }
+            var stopping = localConnection.status == .disconnecting
+            let observation = await verification(for: selected.id.rawValue)
             try Task.checkCancellation()
-            guard !backgrounded, canStart else { throw DiscoveryIssue.vpnDisconnected }
+            // A quick restart can leave verification running while iOS publishes
+            // a route transition. Observe it once, without starting another VPN.
+            if let (sequence, status) = observation, status == "started", localConnection.status != .connected {
+                let until = ContinuousClock.now.advanced(by: .milliseconds(1200))
+                while localConnection.status != .connected, ContinuousClock.now < until {
+                    guard eligible(), discoveryActive else { throw DiscoveryIssue.vpnDisconnected }
+                    if localConnection.status == .disconnecting { stopping = true }
+                    try await Task.sleep(for: min(.milliseconds(100), ContinuousClock.now.duration(to: until)))
+                    let latest = await verification(for: selected.id.rawValue)
+                    try Task.checkCancellation()
+                    if let latest, latest.0 > sequence {
+                        if latest.1 == "rejected" { throw DiscoveryIssue.verificationRejected }
+                        if latest.1 == "failed" { throw DiscoveryIssue.verificationFailed }
+                        if latest.1 != "started" { break }
+                    }
+                }
+                guard discoveryActive else { throw DiscoveryIssue.vpnDisconnected }
+            }
+            guard eligible(), !stopping || localConnection.status == .connected else { throw DiscoveryIssue.vpnDisconnected }
+            let beforeRecovery = observation?.0 ?? 0
             SkyPhoneAnalytics.discovery("vpnRecoveryRequested", restarted:true)
-            let connected = try? await localConnection.recoverInterruptedStart()
+            let connected = try? await localConnection.recoverInterruptedStart(eligible: eligible)
             try Task.checkCancellation()
             let latest = await verification(for: selected.id.rawValue)
             try Task.checkCancellation()
@@ -255,11 +280,11 @@ enum PreparationStep: UInt8 {
                 if latest.1 == "rejected" { throw DiscoveryIssue.verificationRejected }
                 if latest.1 == "failed" { throw DiscoveryIssue.verificationFailed }
             }
-            guard connected == true, !backgrounded, !closing, canStart else { throw DiscoveryIssue.vpnDisconnected }
+            guard connected == true, eligible(), localConnection.status == .connected else { throw DiscoveryIssue.vpnDisconnected }
             let snapshot = discoverySnapshots
             try await restartPhoneDiscovery()
             try Task.checkCancellation()
-            guard !backgrounded, !closing, canStart else { throw DiscoveryIssue.vpnDisconnected }
+            guard eligible(), localConnection.status == .connected else { throw DiscoveryIssue.vpnDisconnected }
             try await checkPhone(selected, preparingImage:false, savedPairing:savedPairing,
                                  check:check, progress:progress, afterSnapshot:snapshot)
             SkyPhoneAnalytics.discovery("vpnRecovered", restarted:true)

@@ -152,10 +152,10 @@ struct MuseHome: View {
                     }
                     if live.phase == .live, live.talk.style == .call { ReplyVolumeWarning() }
                     #if DEBUG
-                    if live.orderedTrial {
-                        Text("Calculator test · five taps and result recall · stops automatically")
+                    if live.orderedTrial, let trial = InkyTrial.current {
+                        Text(trial.title + " · stops automatically")
                             .font(.caption).padding(.bottom, 6)
-                            .accessibilityIdentifier("inky.calculator.trial")
+                            .accessibilityIdentifier(trial == .navigation ? "inky.navigation.trial" : "inky.calculator.trial")
                     }
                     #endif
                     if live.phase == .live { sessionControls } else { primaryButton }

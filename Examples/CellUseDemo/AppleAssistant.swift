@@ -202,13 +202,13 @@ final class AppleAssistant: AssistantLink {
 
     static let calculatorCheck = ProcessInfo.processInfo.arguments.contains("--inky-verify-calculator")
 
-    func checkCalculatorSequence(_ words: String) -> Bool {
-        guard Self.calculatorCheck, ProcessInfo.processInfo.arguments.contains("--inky-ordered-trial"),
+    func checkSequence(_ trial: InkyTrial, followUp: Bool = false) -> Bool {
+        guard InkyTrial.current == trial,
               !cloud, handlers != nil, state == .connected, onCommand != nil,
               !isWorking, hearing == nil, !Task.isCancelled else { return false }
-        heard(words, wav: Data(), duringSpeaker: false)
+        heard(followUp ? trial.followUp : trial.request, wav: Data(), duringSpeaker: false)
         guard isWorking else { return false }
-        times.add("calculator sequence submitted", 0)
+        times.add("trial request submitted", 0)
         return true
     }
     #endif
@@ -225,6 +225,13 @@ final class AppleAssistant: AssistantLink {
             return
         }
         let decision = interruption.hear(request, duringSpeaker: duringSpeaker, now: ProcessInfo.processInfo.systemUptime)
+        #if DEBUG
+        // Ambient speech must never add a task to an unattended check.
+        if InkyTrial.current != nil, !wav.isEmpty {
+            cancel()
+            return
+        }
+        #endif
         #if DEBUG && SKYMUSE_WG_CHECK
         if !wav.isEmpty, decision != .ignore { heardOwnerCommand = true }
         #endif
@@ -378,7 +385,7 @@ final class AppleAssistant: AssistantLink {
                 throw failure
             }
         }
-        if !wav.isEmpty, muse.paired, UserDefaults.standard.bool(forKey: Assistant.automaticSharingKey),
+        if !wav.isEmpty, !AppleWork.isScreenCheck(words), muse.paired, UserDefaults.standard.bool(forKey: Assistant.automaticSharingKey),
            let onCommand, AutomaticRoute.needsRemoteHelp(words, phone: Self.phone()) {
             let route = AutomaticRoute(link: muse)
             turn = route
@@ -614,3 +621,46 @@ enum AppleEars {
         return problem == nil ? AnalyzerInput(buffer: output) : nil
     }
 }
+
+#if DEBUG
+/// Fixed integration checks. Never take an app, instruction or target from launch arguments.
+enum InkyTrial {
+    case calculator, repeatedDigits, navigation
+
+    static let current: Self? = {
+        let args = ProcessInfo.processInfo.arguments
+        guard args.contains("--inky-ordered-trial") else { return nil }
+        if args.contains("--inky-verify-settings") {
+            return args.contains("--inky-verify-calculator") ? nil : .navigation
+        }
+        guard args.contains("--inky-verify-calculator") else { return nil }
+        return args.contains("--inky-repeated-digits") ? .repeatedDigits : .calculator
+    }()
+
+    var title: String {
+        switch self {
+        case .calculator: "Calculator test · five taps and result recall"
+        case .repeatedDigits: "Calculator test · six taps and result recall"
+        case .navigation: "Settings test · General and two label checks"
+        }
+    }
+
+    var request: String {
+        switch self {
+        case .calculator: "In Calculator, tap half of fourteen then tap the square root of nine then tap two plus three then tap double two then tap eight minus one."
+        case .repeatedDigits: "In Calculator, tap half of sixteen then tap four plus four then tap the square root of nine then tap double two then tap eight minus one then tap half of ten."
+        case .navigation: "Open Settings, then tap General, then check About, then check Software Update."
+        }
+    }
+
+    var followUp: String { self == .navigation ? "How many steps?" : "What was the last number?" }
+
+    func verifiedRecall(_ reply: String, taps: Int) -> Bool {
+        switch self {
+        case .calculator: return taps == 5 && reply == "Calculator showed 73547."
+        case .repeatedDigits: return taps == 6 && reply == "Calculator showed 883475."
+        case .navigation: return taps <= 1 && reply == "I completed \(3 + taps) steps."
+        }
+    }
+}
+#endif

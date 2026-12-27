@@ -184,8 +184,7 @@ import UIKit
 
     #if DEBUG
     var orderedTrial: Bool {
-        assistant == .apple && AppleAssistant.calculatorCheck &&
-            ProcessInfo.processInfo.arguments.contains("--inky-ordered-trial") &&
+        assistant == .apple && InkyTrial.current != nil &&
             !UserDefaults.standard.bool(forKey: Assistant.automaticSharingKey)
     }
     #endif
@@ -326,30 +325,33 @@ import UIKit
             talk.tick()
             #if DEBUG
             // Runs only after the normal picker and readiness checks complete.
-            if orderedTrial, let apple {
+            if orderedTrial, let trial = InkyTrial.current, let apple {
                 guard !isPaused, !sessionAutoApproval, !sessionTransactionApproval, pending == nil,
                       talk.times.steps["hearing"] == nil, trialStart.duration(to: .now) < .seconds(85) else {
-                    stop("Calculator check stopped.")
+                    stop("Device check stopped.")
                     return
                 }
                 if let trialFinished {
                     if trialFinished.duration(to: .now) >= .seconds(5) {
-                        stop("Calculator check ended.")
+                        stop("Device check ended.")
                         return
                     }
                 } else if talk.phase == .on, capture.usable, model.inputReady, !apple.isWorking {
                     switch trialPhase {
                     case 0:
-                        let request = "In Calculator, tap half of fourteen then tap the square root of nine then tap two plus three then tap double two then tap eight minus one."
-                        if apple.checkCalculatorSequence(request) { trialPhase = 1 }
+                        if apple.checkSequence(trial) { trialPhase = 1 }
                     case 1:
-                        guard talk.times.steps["display verified"]?.count == 1 else {
+                        let checked = trial == .navigation ? talk.times.steps["step see"]?.count == 2
+                            : talk.times.steps["display verified"]?.count == 1
+                        guard checked else {
                             trialFinished = .now
                             continue
                         }
-                        if apple.checkCalculatorSequence("What was the last number?") { trialPhase = 2 }
+                        if apple.checkSequence(trial, followUp: true) { trialPhase = 2 }
                     default:
-                        if talk.reply == "Calculator showed 73547." { talk.times.add("trial recall verified", 0) }
+                        if trial.verifiedRecall(talk.reply, taps: talk.times.steps["step tap"]?.count ?? 0) {
+                            talk.times.add("trial recall verified", 0)
+                        }
                         trialFinished = .now
                     }
                 }
