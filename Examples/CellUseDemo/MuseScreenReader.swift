@@ -43,7 +43,7 @@ enum MuseScreenReader {
     /// Count only labels in the keypad itself, excluding any digit in the result display.
     /// Vision sometimes misses the clear key after AC becomes C, so allow an operator
     /// to locate the same grid. Positions select crops and never supply a missing label.
-    static func calculatorKeys(in image: CGImage, seen: [MuseText]) async -> [MuseText] {
+    static func calculatorKeys(in image: CGImage, seen: [MuseText], verifyDigits: Bool = false) async -> [MuseText] {
         let width = CGFloat(image.width), height = CGFloat(image.height)
         guard height > width, !Task.isCancelled else { return [] }
         let dx: CGFloat = 0.235, dy = 0.227 * width / height
@@ -62,22 +62,29 @@ enum MuseScreenReader {
         guard let top = anchors.first(where: { (0.35...0.51).contains($0) }) else { return [] }
         var found: [MuseText] = []
         var missing: [(String, CGPoint)] = []
+        var crops: [(String, Int, Int)] = []
         for (row, line) in ["789", "456", "123", " 0 "].enumerated() {
             for (column, key) in line.enumerated() where key != " " {
                 let x = middle + CGFloat(column - 1) * dx
                 let y = top + CGFloat(row + 1) * dy
                 let nearby = seen.filter { abs($0.center.x - x) < dx * 0.17 && abs($0.center.y - y) < dy * 0.17 }
-                if let hit = nearby.first(where: { $0.text == String(key) }) {
+                let expected = String(key)
+                if verifyDigits && nearby.contains(where: {
+                    $0.text.count == 1 && $0.text.first?.isNumber == true && $0.text != expected
+                }) { continue }
+                if let hit = nearby.first(where: { $0.text == expected }) {
                     found.append(hit)
-                } else if nearby.isEmpty {
-                    missing.append((String(key), CGPoint(x: x, y: y)))
+                } else {
+                    if verifyDigits { crops.append((expected, column - 1, row + 1)) }
+                    if nearby.isEmpty { missing.append((expected, CGPoint(x: x, y: y))) }
                 }
             }
         }
         guard found.count >= 3 else { return [] }
-        let extra = await Task.detached(priority: .userInitiated) { [missing] in
-            let symbols = calculatorSymbols(in: image, top: top, middle: middle, dx: dx, dy: dy)
+        let extra = await Task.detached(priority: .userInitiated) { [missing, crops] in
+            let symbols = calculatorSymbols(in: image, top: top, middle: middle, dx: dx, dy: dy, digits: crops)
             return symbols + missing.compactMap { expected, point -> MuseText? in
+                guard !symbols.contains(where: { $0.text == expected }) else { return nil }
                 let side = width * 0.14
                 let rect = CGRect(x: point.x * width - side / 2, y: point.y * height - side / 2,
                                   width: side, height: side).integral
@@ -105,7 +112,7 @@ enum MuseScreenReader {
     /// ink of each key on this frame only, including the distinction between C
     /// and AC. Each row is a 16-bit mask, top to bottom, low bit at the left.
     private static func calculatorSymbols(in image: CGImage, top: CGFloat, middle: CGFloat,
-                                          dx: CGFloat, dy: CGFloat) -> [MuseText] {
+                                          dx: CGFloat, dy: CGFloat, digits: [(String, Int, Int)]) -> [MuseText] {
         let shapes: [(String, [UInt16])] = [
             ("C",  [0,0,0,0,384,1984,1120,32,32,1120,1984,384,0,0,0,0]),
             ("AC", [0,0,0,0,3088,15920,8504,296,376,9084,16068,3072,0,0,0,0]),
@@ -116,6 +123,19 @@ enum MuseScreenReader {
             ("+",  [0,0,0,0,256,256,256,2016,4064,256,256,256,0,0,0,0]),
             ("=",  [0,0,0,0,0,0,2016,0,0,2016,0,0,0,0,0,0])
         ]
+        // Compare against every digit, not just the digit expected at this position.
+        let numerals: [(String, [UInt16])] = [
+            ("0", [0,0,0,0,384,960,608,1632,1632,608,832,384,0,0,0,0]),
+            ("1", [0,0,0,0,0,384,320,256,256,256,256,0,0,0,0,0]),
+            ("2", [0,0,0,0,384,960,576,512,256,128,960,960,0,0,0,0]),
+            ("3", [0,0,0,0,384,960,512,896,768,1536,832,384,0,0,0,0]),
+            ("4", [0,0,0,0,256,768,896,576,576,992,768,0,0,0,0,0]),
+            ("5", [0,0,0,0,896,960,64,960,1536,1536,960,384,0,0,0,0]),
+            ("6", [0,0,0,0,384,704,64,992,1632,1600,960,384,0,0,0,0]),
+            ("7", [0,0,0,0,960,960,768,256,384,128,192,0,0,0,0,0]),
+            ("8", [0,0,0,0,384,576,576,960,576,1632,960,384,0,0,0,0]),
+            ("9", [0,0,0,0,384,960,1632,1600,1984,1536,960,384,0,0,0,0])
+        ]
         let width = CGFloat(image.width), height = CGFloat(image.height), side = width * 0.14
         let operators = ["÷", "×", "−", "+", "="]
         let keys = [("C", 0, 0), ("%", 1, 0)] + operators.enumerated().map { ($0.element, 2, $0.offset) }
@@ -123,7 +143,8 @@ enum MuseScreenReader {
         // The actual key color and glyph must still match on this frame.
         let origin = abs(top - 0.465) < 0.008 ? 0.465 : top
         let step = abs(dy - 0.105) < 0.001 ? 0.105 : dy
-        return keys.compactMap { expected, column, row -> MuseText? in
+        func match(_ expected: String, _ column: Int, _ row: Int) -> MuseText? {
+            let digit = expected.first?.isNumber == true
             let x = middle + CGFloat(column) * dx, y = origin + CGFloat(row) * step
             let rect = CGRect(x: x * width - side / 2, y: y * height - side / 2, width: side, height: side).integral
             guard let tile = image.cropping(to: rect) else { return nil }
@@ -140,7 +161,10 @@ enum MuseScreenReader {
             var rows = [UInt16](repeating: 0, count: 16), background = 0
             for i in 0..<256 {
                 let r = Int(pixels[i*4]), g = Int(pixels[i*4+1]), b = Int(pixels[i*4+2])
-                if column == 2 ? b > 95 : r > 145 {
+                if digit {
+                    if min(r, g, b) > 125 { rows[i / 16] |= 1 << (i % 16) }
+                    else if min(r, g, b) >= 28 && max(r, g, b) <= 68 { background += 1 }
+                } else if column == 2 ? b > 95 : r > 145 {
                     rows[i / 16] |= 1 << (i % 16)
                 } else if column == 2 ? r > 225 && (110...190).contains(g) && b < 50 :
                             (70...130).contains(r) && (70...130).contains(g) && (70...130).contains(b) {
@@ -149,7 +173,7 @@ enum MuseScreenReader {
             }
             guard background > 180 else { return nil }
             // OCR anchors jitter slightly, so permit one row of translation.
-            let ranked = shapes.map { label, shape in
+            let ranked = (digit ? numerals : shapes).map { label, shape in
                 let distance = (-1...1).map { shift in
                     (1..<15).reduce(0) { sum, i in sum + (rows[i + shift] ^ shape[i]).nonzeroBitCount }
                 }.min() ?? 256
@@ -157,10 +181,14 @@ enum MuseScreenReader {
             }.sorted { $0.1 < $1.1 }
             let (label, distance) = ranked[0]
             let count = rows.reduce(0) { $0 + $1.nonzeroBitCount }
+            if digit && (background < 200 || distance + 3 > ranked[1].1) { return nil }
             guard distance * 4 <= count, distance < ranked[1].1,
                   label == expected || (expected == "C" && label == "AC") else { return nil }
             return MuseText(label, CGRect(x: x - 0.05, y: y - dy * 0.21, width: 0.1, height: dy * 0.42))
         }
+        let symbols = keys.compactMap { match($0.0, $0.1, $0.2) }
+        guard symbols.count >= 2 else { return symbols }
+        return symbols + digits.compactMap { match($0.0, $0.1, $0.2) }
     }
 
     private static func recognize(_ image: CGImage) throws -> [MuseText] {

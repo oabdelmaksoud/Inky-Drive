@@ -40,13 +40,31 @@ import Testing
 
     @Test func wrongScreenBlocksArithmetic() async throws {
         var notes = [AppleWork.Miss]()
-        let worker = AppleWork(screen: { ["7", "5", "4", "Call"] }, act: { _ in
+        var reads = 0
+        let worker = AppleWork(screen: { reads += 1; return ["7", "5", "4", "Call"] }, act: { _ in
             Issue.record("Digits alone cannot identify Calculator")
             return .init(worked: false, problem: "", texts: [])
         }, mind: .init(onDevice: true, route: { _ in .ignore }, answer: { _, _ in nil }, tell: { _ in "" },
                        next: { _, _, _ in .impossible }), pause: { _ in }, note: { notes.append($0) })
         _ = try await worker.run("Tap half of fourteen then tap half of ten then tap double two.")
         #expect(notes == [.keypadMissing])
+        #expect(reads == 2)
+    }
+
+    @Test func lateKeypadDoesNotRelaunchOrRetap() async throws {
+        var steps = [MusePlan.Step]()
+        var reads = 0
+        let worker = AppleWork(screen: { reads += 1; return keypad }, act: { plan in
+            steps += plan.steps
+            return .init(worked: true, problem: "", texts: steps.count == 1 ? ["AC", "8"] : keypad)
+        }, mind: .init(onDevice: true, route: { _ in .ignore }, answer: { _, _ in nil }, tell: { _ in "" },
+                       next: { _, screen, _ in
+            #expect(screen == keypad)
+            return .act(.tap(labels: ["8"]))
+        }), pause: { _ in })
+        _ = try await worker.run("Open Calculator, tap half of sixteen.")
+        #expect(reads == 2) // After launch, then revalidate immediately before touch.
+        #expect(steps == [.open(names: ["Calculator"]), .tap(labels: ["8"])])
     }
 
     @Test func reasoningUsesOneClauseAtATimeAndDoesNotSkipAnEarlyFinish() async throws {

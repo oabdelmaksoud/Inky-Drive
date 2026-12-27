@@ -127,13 +127,21 @@ public struct AppleWork {
                 note(.tapRejected)
                 return .said("I couldn’t verify every tap. Say each one separately.")
             }
-            let page: [String]
+            var page: [String]
             if arithmeticRequest != request {
                 let opened = try await act(MusePlan(steps: [.open(names: ["Calculator"])]))
                 guard opened.worked else { return .said("I couldn’t open Calculator.") }
                 page = opened.texts.isEmpty ? try await screen() : opened.texts
             } else {
                 page = try await screen()
+            }
+            // The launch frame can precede the keypad animation or the first
+            // accessibility snapshot. Retry the observation only, once.
+            if !AppleCheck.visibleKeypad(page, remaining: digits[...]) {
+                progress("Checking the screen…")
+                try await Task.sleep(for: .milliseconds(280))
+                page = try await screen()
+                try Task.checkCancellation()
             }
             guard AppleCheck.visibleKeypad(page, remaining: digits[...]) else {
                 note(.keypadMissing)

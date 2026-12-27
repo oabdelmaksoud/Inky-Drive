@@ -146,7 +146,7 @@ import UIKit
     private func bind(_ device: DeviceSession, model: ProbeModel, capture: LiveDisplayCapture) {
         let approval = sessionApproval
         let phone = MusePhone(model: model, device: device, times: talk.times, apple: apple != nil,
-                              autoApproveAll: approval != nil,
+                              onDevice: assistant == .apple, autoApproveAll: approval != nil,
                               allowsTransactions: { [weak self] in self?.sessionTransactionApproval == true },
                               sharing: { [weak capture] in capture?.usable == true },
                               upload: { [weak self] jpeg, path in await self?.link.upload(jpeg, to: path) ?? false })

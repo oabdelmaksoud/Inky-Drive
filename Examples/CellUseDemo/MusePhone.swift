@@ -68,6 +68,9 @@ import UIKit
     private let model: ProbeModel
     private let device: DeviceSession
     private let apple: Bool
+    private let onDevice: Bool
+    /// A launch hint only controls OCR resolution. Every target still requires evidence from this frame.
+    private var expectsKeypad = false
     private let autoApproveAll: Bool
     private let allowsTransactions: @MainActor () -> Bool
     private let sharing: () -> Bool
@@ -81,7 +84,7 @@ import UIKit
     private var hasTyped = false
     private static let imagePath = "gadget-data/iphone-screen.jpg"
 
-    init(model: ProbeModel, device: DeviceSession, times: MuseTimes, apple: Bool, autoApproveAll: Bool = false,
+    init(model: ProbeModel, device: DeviceSession, times: MuseTimes, apple: Bool, onDevice: Bool, autoApproveAll: Bool = false,
          allowsTransactions: @escaping @MainActor () -> Bool = { false },
          sharing: @escaping () -> Bool,
          upload: @escaping (Data, String) async -> Bool) {
@@ -90,6 +93,7 @@ import UIKit
         self.device = device
         self.apple = apple
         // Apple and cloud routes both use the Apple command adapter.
+        self.onDevice = onDevice
         self.autoApproveAll = autoApproveAll
         self.allowsTransactions = allowsTransactions
         self.sharing = sharing
@@ -217,21 +221,47 @@ import UIKit
         let asks = ContinuousClock.now >= elementsOffUntil
         let patience = min(Self.elementsPatience, ContinuousClock.now.duration(to: deadline))
         async let reading = asks && patience > .zero ? ScreenReader.read(within: patience) : nil
-        let seen = try await texts(of: frame, compact: apple && forReply)
+        let compact = apple && forReply && !expectsKeypad
+        var seen = try await texts(of: frame, compact: compact)
         let answer = await reading
         if asks {
             // A service that stays silent would add its whole patience to every look.
             elementMisses = answer == nil ? elementMisses + 1 : 0
             if elementMisses >= 2 { (elementMisses, elementsOffUntil) = (0, ContinuousClock.now.advanced(by: .seconds(30))) }
         }
-        let (named, outcome) = ScreenMerge.additions(to: seen, from: answer, width: coordinates.width, height: coordinates.height)
+        func evidence(_ labels: [MuseText]) async -> ([MuseText], ScreenMerge.Outcome, [MuseText]) {
+            let (named, outcome) = ScreenMerge.additions(to: labels, from: answer, width: coordinates.width, height: coordinates.height)
+            let keys = (apple || autonomy == .handsFree || autoApproveAll) && !hasTyped
+                ? await MuseScreenReader.calculatorKeys(in: frame.image, seen: labels + named, verifyDigits: onDevice) : []
+            return (named, outcome, keys)
+        }
+        var (named, outcome, calculatorKeys) = await evidence(seen)
+        if onDevice && !hasTyped {
+            let digits = Set((0...9).map(String.init))
+            let labels = Set((seen + named).map(\.text))
+            let possibleKeypad = labels.intersection(digits).count >= 3 &&
+                !labels.isDisjoint(with: ["AC", "C", "%", "÷", "×", "±", "+/_", "+/-", "+/−"])
+            if expectsKeypad || possibleKeypad {
+                if compact, !digits.isSubset(of: calculatorKeys.map(\.text)),
+                   max(frame.image.width, frame.image.height) > 1440 {
+                    try Task.checkCancellation()
+                    guard ContinuousClock.now < deadline, self.geometry(of: frame) != nil else {
+                        throw MuseCommandError.frameExpired
+                    }
+                    times.add("full resolution keypad read", 0)
+                    seen = try await texts(of: frame, compact: false)
+                    (named, outcome, calculatorKeys) = await evidence(seen)
+                }
+                if calculatorKeys.isEmpty { times.add("missing keypad anchors", 0) }
+                else if digits.isSubset(of: calculatorKeys.map(\.text)) { times.add("complete keypad", 0) }
+                else { times.add("incomplete keypad", 0) }
+            }
+        }
         switch outcome {
         case .added(let count): times.add("elements: added", Double(count))
         case .disagreed: times.add("elements: didn’t match the picture", 0)
         case .nothing: times.add("elements: none", 0)
         }
-        let calculatorKeys = (apple || autonomy == .handsFree || autoApproveAll) && !hasTyped
-            ? await MuseScreenReader.calculatorKeys(in: frame.image, seen: seen + named) : []
         try Task.checkCancellation()
         let grid = MuseGrid(frame.image)
         guard ContinuousClock.now < deadline, self.geometry(of: frame) != nil else {
@@ -405,6 +435,7 @@ import UIKit
         case .home:
             try await approveNavigation("Go to the Home Screen")
             try requireTime()
+            expectsKeypad = false
             inputSent = true
             try await device.command(.buttonTap(.home))
         case .open(let name): try await open([name])
@@ -780,11 +811,12 @@ import UIKit
             }
             if path == .appNotMatched { continue }
             if opened || (path.needsVerification && launcher.submitted) {
+                let calculator = name.lowercased() == "calculator"
+                expectsKeypad = onDevice && calculator
                 inputSent = true
                 _ = try await waitUntilReady()
                 try Task.checkCancellation()
                 if opened { return }
-                let calculator = name.lowercased() == "calculator"
                 let settings = apple && name.lowercased() == "settings"
                 if (calculator || settings) && (path == .launchExpired || path == .launchTimeout) {
                     let deadline = min(lastInput, ContinuousClock.now + .seconds(3))
