@@ -163,10 +163,12 @@ private struct RoutineEditor: View {
 
     var body: some View {
         let item = InkyRoutine(id: id, name: name, script: script)
+        let speakable = WandShortcut.parse("Run routine " + name) == .run(InkyRoutine.key(name))
         let duplicate = library.routines.contains { $0.id != id && InkyRoutine.key($0.name) == InkyRoutine.key(name) }
         NavigationStack {
             Form {
                 TextField("Spoken name", text: $name)
+                if !name.isEmpty && !speakable { Text("Use a short name without connecting words, such as Morning check.").foregroundStyle(.red) }
                 if duplicate { Text("Choose another name.").foregroundStyle(.red) }
                 Section {
                     TextEditor(text: $script).frame(minHeight: 195).autocorrectionDisabled()
@@ -184,7 +186,7 @@ private struct RoutineEditor: View {
                         guard let item, library.save(library.routines.filter { $0.id != id } + [item]) else { return }
                         if learned { library.discard() }
                         dismiss()
-                    }.disabled(item == nil || duplicate)
+                    }.disabled(item == nil || duplicate || !speakable)
                 }
             }
         }
@@ -215,7 +217,7 @@ private struct MemorySection: View {
                     let item = InkyLibrary.Memory(id: UUID(), name: key, value: text)
                     if library.saveMemories(library.memories + [item]) { name = ""; value = "" }
                 }
-                .disabled(library.error != nil || key.isEmpty || key.count > 40 || text.isEmpty || text.count > 240 ||
+                .disabled(library.error != nil || WandShortcut.parse("Recall my " + key) != .recall(key) || key.isEmpty || key.count > 40 || text.isEmpty || text.count > 240 ||
                           library.memories.contains { $0.name == key })
             }
         } header: { Text("Personal memory") } footer: {

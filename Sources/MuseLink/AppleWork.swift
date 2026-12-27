@@ -51,14 +51,16 @@ public struct AppleWork {
     /// Apple's model. Each call counts towards its limit.
     public struct Mind {
         var isOpenRouterFree = false
+        let onDevice: Bool
         let preferLocalDigits: Bool
         let route: (_ request: String) async throws -> AppleRoute
         let answer: (_ request: String, _ screen: [String]) async throws -> String?
         let tell: (_ request: String) async throws -> String
         let next: (_ request: String, _ screen: [String], _ done: [String]) async throws -> AppleMove
-        public init(preferLocalDigits: Bool = false,
+        public init(onDevice: Bool = false, preferLocalDigits: Bool = false,
                     route: @escaping (String) async throws -> AppleRoute, answer: @escaping (String, [String]) async throws -> String?,
                     tell: @escaping (String) async throws -> String, next: @escaping (String, [String], [String]) async throws -> AppleMove) {
+            self.onDevice = onDevice
             self.preferLocalDigits = preferLocalDigits
             self.route = route
             self.answer = answer
@@ -69,6 +71,7 @@ public struct AppleWork {
 
     private struct Tired: Error {}
     private struct Unconfirmed: Error {}
+    private struct NotApproved: Error {}
 
     let screen: () async throws -> [String]
     let act: (MusePlan) async throws -> Outcome
@@ -79,7 +82,10 @@ public struct AppleWork {
     /// Fixed diagnostic categories only. Never include requests or screen text.
     let note: (Miss) -> Void
     let progress: (String) -> Void
-    public enum Miss: Sendable { case page, screen, unclear, mapped, localDigitFallback, localDigitPlan, openRouterFreeStep }
+    public enum Miss: Sendable {
+        case page, screen, unclear, mapped, localDigitFallback, localDigitPlan, openRouterFreeStep
+        case tapPlanning, tapRejected, keypadMissing, digitMismatch
+    }
 
     public init(screen: @escaping () async throws -> [String], act: @escaping (MusePlan) async throws -> Outcome, mind: Mind,
                 pause: @escaping (Double) async throws -> Void, fact: @escaping (String) -> String? = { _ in nil },
@@ -104,10 +110,37 @@ public struct AppleWork {
     public func run(_ request: String) async throws -> Result {
         do { return try await execute(request) }
         catch is Unconfirmed { return .said(Self.uncertain) }
+        catch is NotApproved { return .said(Self.protected) }
     }
 
     private func execute(_ request: String) async throws -> Result {
         try Task.checkCancellation()
+        // Speech recognition may have delivered "In Calculator" as a separate
+        // utterance. Never assume that earlier request put us on a keypad.
+        let arithmeticRequest = request.replacingOccurrences(
+            of: #"^\s*(?:please\s+)?(?:open|launch|in)\s+(?:the\s+)?calculator(?:\s+app)?(?:[,.;:]|\s)+"#,
+            with: "", options: [.regularExpression, .caseInsensitive])
+        if mind.onDevice, let taps = AppleCheck.currentArithmetic(arithmeticRequest) {
+            guard let digits = AppleArithmetic.digits(taps) ?? AppleCheck.relativeDigits(taps),
+                  digits.count <= Self.mostSteps, Set(digits).count == digits.count else {
+                note(.tapRejected)
+                return .said("I couldn’t verify every tap. Say each one separately.")
+            }
+            let page: [String]
+            if arithmeticRequest != request {
+                let opened = try await act(MusePlan(steps: [.open(names: ["Calculator"])]))
+                guard opened.worked else { return .said("I couldn’t open Calculator.") }
+                page = opened.texts.isEmpty ? try await screen() : opened.texts
+            } else {
+                page = try await screen()
+            }
+            guard AppleCheck.visibleKeypad(page, remaining: digits[...]) else {
+                note(.keypadMissing)
+                return .said("I couldn’t verify the Calculator keys, so I stopped.")
+            }
+            do { return .said(try await change(taps, page, [], tapLimit: digits.count, digits: digits)) }
+            catch is Tired { return .said(Self.tired) }
+        }
         if let known = fact(request) { return .said(known) }
         // "Open Clock and tell me the time in Cairo", or the same in two sentences.
         for (command, question) in AppleCheck.commandThenQuestion(request) {
@@ -126,23 +159,30 @@ public struct AppleWork {
             if !outcome.worked { return .said("I stopped before finishing the scrolls. Check the screen.") }
             return .said("I sent the requested scrolls.")
         }
-        if let plan = QuickRequest.plan(for: request) {
+        // A small spoken riddle can look like a literal label to QuickRequest.
+        // Keep named tap sequences ordered and resolve each against its own page.
+        let namedTaps = AppleCheck.appTaps(request)
+        if let plan = QuickRequest.plan(for: request), !mind.onDevice || namedTaps == nil {
             if plan.steps.count > 1 { progress("Following \(plan.steps.count) steps") }
-            let outcome = try await act(plan)
+            var checked = plan
+            if mind.onDevice { checked.exactLabels = true }
+            let outcome = try await act(checked)
             if outcome.worked { return .said(Self.done) }
             if isProtected(outcome) { return .said(Self.protected) }
             if plan.steps.count > 1 { return .said("I stopped before finishing the steps. Check the screen.") }
         }
         do {
             // A named app and an explicit tap need a target decision, not a navigation guess.
-            if let (app, taps, count) = AppleCheck.appTaps(request) {
+            if let (app, taps, count) = namedTaps {
                 guard count <= Self.mostSteps else { return .said("Please ask for fewer taps at a time.") }
                 let opened = try await act(MusePlan(steps: [.open(names: [app])]))
                 guard opened.worked else {
                     return .said(isProtected(opened) ? Self.protected : "I couldn’t open \(app).")
                 }
                 let page = opened.texts.isEmpty ? try await screen() : opened.texts
-                let digits = app.lowercased() == "calculator" ? AppleCheck.relativeDigits(taps) : nil
+                let digits = app.lowercased() == "calculator"
+                    ? AppleCheck.relativeDigits(taps) ?? (mind.onDevice ? AppleArithmetic.digits(taps) : nil)
+                    : nil
                 return .said(try await change(taps, page, [], tapLimit: count, digits: digits))
             }
             guard case .go(var app, var path, let want, var isGeneral) = try await patiently({ try await mind.route(request) }) else { return .ignored }
@@ -211,21 +251,25 @@ public struct AppleWork {
         if let deepest = path.indices.last(where: { shows(path[$0], texts) }) { index = deepest }
         while index < path.count {
             let label = path[index]
-            let tap = MusePlan(steps: [.tap(labels: [label])])
+            let tap = MusePlan(steps: [.tap(labels: [label])], exactLabels: mind.onDevice)
             // The tap itself waits a few seconds for its text: an app that is still opening has not drawn it yet.
             var tapped = try await act(tap)
-            if !tapped.worked, !isProtected(tapped) {
+            if isProtected(tapped) { throw NotApproved() }
+            if !tapped.worked {
+                texts = tapped.texts.isEmpty ? try await screen() : tapped.texts
                 // Scrolling up brings back a tab bar that iOS has shrunk. Going back leaves a page deeper in the app.
                 for move in [MusePlan.Step.scroll(.up), .back, .scroll(.down)] {
                     let moved = try await act(MusePlan(steps: [move]))
-                    let seen = moved.texts.isEmpty ? try await screen() : moved.texts
-                    guard shows(label, seen) else { continue }
+                    if isProtected(moved) { throw NotApproved() }
+                    texts = moved.texts.isEmpty ? try await screen() : moved.texts
+                    guard moved.worked, shows(label, texts) else { continue }
                     tapped = try await act(tap)
+                    if isProtected(tapped) { throw NotApproved() }
                     break
                 }
             }
-            texts = tapped.texts.isEmpty ? try await screen() : tapped.texts
             guard tapped.worked else { return (texts, label, taps) }
+            texts = tapped.texts.isEmpty ? try await screen() : tapped.texts
             taps.append(.tap(labels: [label]))
             index += 1
         }
@@ -313,19 +357,39 @@ public struct AppleWork {
         var failed: [MusePlan.Step] = []
         var stalePlans = 0
         var unchangedNavigation = 0
-        var local = mind.preferLocalDigits && digits != nil
+        var reconsidered = false
+        let clauses = mind.onDevice && tapLimit != nil ? AppleCheck.tapParts(request).map(String.init) : []
+        var local = !mind.onDevice && mind.preferLocalDigits && digits != nil
         if local { note(.localDigitPlan) }
         for _ in 0..<Self.mostSteps {
             let ordinal = done.count - arrived + 1
             progress(tapLimit.map { "Planning step \(ordinal) of \($0)" } ?? "Planning step \(ordinal)")
             // A typing target must match the original request. Only the tap-only path may add guidance.
-            let prompt = failed.isEmpty || tapLimit == nil ? request : request + "\nAn earlier attempt failed. Recheck the refreshed screen before continuing."
+            let focus = clauses.indices.contains(done.count) ? clauses[done.count] : nil
+            var prompt = failed.isEmpty || tapLimit == nil ? request : request + "\nAn earlier attempt failed. Recheck the refreshed screen before continuing."
+            if let focus {
+                prompt += "\nOnly resolve tap \(ordinal) of \(clauses.count) now: \(focus). Choose its visible label or say impossible."
+            }
             var move: AppleMove = .impossible
-            if !local {
-                do { move = try await patiently { try await mind.next(prompt, texts, done.map(words)) } }
+            // Directly bind literal labels before asking the model to interpret a description.
+            if let focus, let literal = AppleCheck.literalMatches(focus, in: texts), !literal.isEmpty {
+                guard literal.count == 1 else { return "I couldn’t identify a unique button, so I stopped." }
+                move = .act(.tap(labels: literal))
+            } else if !local {
+                do {
+                    if focus != nil { note(.tapPlanning) }
+                    move = try await patiently { try await mind.next(prompt, texts, done.map(words)) }
+                    if let focus, move == .finished, !reconsidered {
+                        // A premature "finished" is a planning error, never permission to replay a gesture.
+                        reconsidered = true
+                        progress("Checking the screen…")
+                        texts = try await screen()
+                        move = try await patiently { try await mind.next(focus, texts, []) }
+                    }
+                }
                 catch let error as CloudFailure {
                     try Task.checkCancellation()
-                    guard [.unavailable, .response, .model, .limit].contains(error),
+                    guard !mind.onDevice, [.unavailable, .response, .model, .limit].contains(error),
                           let digits, failed.isEmpty, digits.indices.contains(done.count),
                           done == digits.prefix(done.count).map({ .tap(labels: [$0]) }) else { throw error }
                     local = true
@@ -340,6 +404,7 @@ public struct AppleWork {
             }
             guard case .act(let step) = move else {
                 if let tapLimit, done.count < tapLimit {
+                    if mind.onDevice { note(.tapRejected) }
                     return "I completed \(done.count) of \(tapLimit) taps. Check the screen."
                 }
                 if move == .finished, done.count > arrived || arrived > 0 { return "I \(done.map(words).joined(separator: ", ")). Check the screen." }
@@ -347,9 +412,11 @@ public struct AppleWork {
             }
             if tapLimit != nil {
                 guard case .tap(let labels) = step, labels.count == 1, texts.contains(labels[0]) else {
+                    if mind.onDevice { note(.tapRejected) }
                     return "I couldn’t verify a visible button for that tap."
                 }
                 if let digits, !digits.indices.contains(done.count) || labels[0] != digits[done.count] {
+                    if mind.onDevice { note(.digitMismatch) }
                     return "That key doesn’t match your request, so I stopped."
                 }
             }
@@ -361,6 +428,7 @@ public struct AppleWork {
                 try Task.checkCancellation()
                 let latest = try await screen()
                 guard AppleCheck.visibleKeypad(latest, remaining: digits[done.count...]) else {
+                    if mind.onDevice { note(.keypadMissing) }
                     return "I couldn’t verify the Calculator keys, so I stopped."
                 }
             } else if case .tap(let labels) = step, labels.contains(where: texts.contains) {
@@ -388,7 +456,7 @@ public struct AppleWork {
             }
             // Once it is done, the model often taps the same switch again, which would undo it.
             if done.contains(where: { same($0, step) }), !isRepeatable(step) { return "I \(done.map(words).joined(separator: ", ")). Check the screen." }
-            let outcome = try await act(MusePlan(steps: [step]))
+            let outcome = try await act(MusePlan(steps: [step], exactLabels: mind.onDevice))
             if outcome.worked {
                 var snapshot = outcome.texts
                 if case .tap(let labels) = step, let label = labels.first,
@@ -468,6 +536,20 @@ public struct AppleWork {
 
 /// What the model says is checked before it counts.
 enum AppleCheck {
+    /// Return the whole utterance, including unsupported tails, so validation
+    /// can reject an incomplete sequence before its first action.
+    static func currentArithmetic(_ request: String) -> String? {
+        let text = InkyRoutine.key(polite(request))
+            .replacingOccurrences(of: #"^(?:(?:please|then|and|now)[\s,]+)+"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"\s*[:,.;]\s*(?:and\s+)?(?:then\s*)?[,;:]?\s*(?=(?:tap|press|click)\b)"#,
+                                  with: ", ", options: .regularExpression)
+            .replacingOccurrences(of: #"\s+(?:and\s+)?then[,;:]\s*"#, with: ", ", options: .regularExpression)
+        guard text.range(of: #"^(?:tap|press|click)\s"#, options: .regularExpression) != nil,
+              text.range(of: #"\b(?:half of|square root|double|twice|(?:digit|number) (?:that comes )?(?:right )?(?:after|before))\b"#,
+                         options: .regularExpression) != nil else { return nil }
+        return text
+    }
+
     /// Compile only complete navigation requests. No tap, typing or implicit app
     /// switches may be introduced by expanding a count.
     static func scrollPlan(_ request: String) -> MusePlan? {
@@ -515,7 +597,13 @@ enum AppleCheck {
         return (app, taps, parts.count)
     }
 
-    private static func tapParts(_ taps: String) -> [Substring] {
+    static func literalMatches(_ clause: String, in texts: [String]) -> [String]? {
+        guard let plan = QuickRequest.plan(for: clause), plan.steps.count == 1,
+              case .tap(let labels) = plan.steps[0], let label = labels.first else { return nil }
+        return texts.filter { MuseText.fold($0) == MuseText.fold(label) }
+    }
+
+    static func tapParts(_ taps: String) -> [Substring] {
         polite(taps).replacingOccurrences(
             of: #"\s*(?:[,.;]\s*(?:and\s+)?(?:then\s+)?|\s+and\s+(?:then\s+)?|\s+then\s+)"#,
             with: "\n", options: [.regularExpression, .caseInsensitive]

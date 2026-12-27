@@ -260,40 +260,62 @@ final class AppleAssistant: AssistantLink {
     }
 
     private func respond(to words: String, wav: Data) async throws -> AppleWork.Result {
-        let key = InkyRoutine.key(words)
-        if ["repeat the answer", "repeat your answer", "what did you say"].contains(key) {
-            return .said(lastAnswer ?? "There isn’t a previous answer in this session.")
+        let library = InkyLibrary.shared
+        var shortcut = WandShortcut.parse(words)
+        switch shortcut {
+        case .run: shortcut = WandShortcut.parse(words, savedNames: library.routines.map(\.name))
+        case .recall: shortcut = WandShortcut.parse(words, savedNames: library.memories.map(\.name))
+        default: break
         }
-        if key.hasPrefix("recall my ") || key == "recall my" {
-            let name = String(key.dropFirst("recall my ".count))
-            let memory = InkyLibrary.shared.memories.first { $0.name == name }
-            return .said(memory?.value ?? "I don’t have that preference saved in Inky tools.")
-        }
-        let saved = check
-        check = nil
-        if key.hasPrefix("run routine ") || key == "run routine" || key == "resume routine" {
+        switch shortcut {
+        case .repeatAnswer:
+            times.add("answer replay requested", 0)
+            guard let lastAnswer else { return .said("There isn’t a previous answer in this session.") }
+            times.add("answer replayed", 0)
+            return .said(lastAnswer)
+        case .recall(let name):
+            guard let memory = InkyLibrary.shared.memories.first(where: { $0.name == name }) else {
+                return .said("I don’t have that preference saved in Inky tools.")
+            }
+            times.add("memory recalled", 0)
+            return .said(memory.value)
+        case .clarify:
+            return .said("Say just the shortcut and its name, like “Run routine General settings”.")
+        case .run, .resume:
+            let saved = check
+            check = nil
             let routine: InkyRoutine
             let start: Int?
-            if key == "resume routine" {
-                guard let saved, saved.expires > .now else {
-                    return .said("There’s no recent screen check to resume.")
-                }
-                routine = saved.routine
-                start = saved.index
-            } else {
-                let name = String(key.dropFirst("run routine ".count))
+            if case .run(let name) = shortcut {
                 guard let item = InkyLibrary.shared.routines.first(where: { InkyRoutine.key($0.name) == name }) else {
                     return .said("I couldn’t find that routine. Check its name in Inky tools.")
                 }
                 routine = item
                 start = nil
+            } else {
+                guard let saved, saved.expires > .now else {
+                    return .said("There’s no recent screen check to resume.")
+                }
+                routine = saved.routine
+                start = saved.index
             }
             guard !InkyLibrary.shared.teaching else { return .said("Finish learning before running a routine.") }
-            return .said(try await routine.run(fromCheck: start, checkpoint: { index in
+            times.add(start == nil ? "routine started" : "routine resumed", 0)
+            let answer = try await routine.run(fromCheck: start, checkpoint: { index in
                 self.check = index.map { (routine, $0, ContinuousClock.now + .seconds(60)) }
             }, progress: { self.progress = $0 }) { plan in
-                try await self.command(.run(plan), 60)
-            })
+                let reply = try await self.command(.run(plan), 60)
+                if case .see = plan.steps.last, reply.succeeded,
+                   let payload = reply.body["payload"] as? [String: Any],
+                   payload["settled"] as? Bool == true, payload["outcome"] as? String == "verified" {
+                    self.times.add("routine check verified", 0)
+                }
+                return reply
+            }
+            if check == nil && answer.hasPrefix("Finished.") { times.add("routine finished", 0) }
+            else { times.add("routine incomplete", 0) }
+            return .said(answer)
+        case nil: check = nil
         }
         if cloud {
             #if DEBUG && SKYMUSE_WG_CHECK
@@ -358,7 +380,9 @@ final class AppleAssistant: AssistantLink {
             guard let reply = try await self?.command(.run(plan), 60) else { throw CancellationError() }
             let problem = reply.body["error"] as? String ?? ""
             let payload = reply.body["payload"] as? [String: Any]
+            let learned = InkyLibrary.shared.draft.count
             InkyLibrary.shared.observe(plan, reply: reply)
+            if InkyLibrary.shared.draft.count > learned { self?.times.add("learned plan", 0) }
             if !reply.succeeded {
                 if problem.contains(MuseSafety.howToAllow) { throw GlideError(AppleWork.protected) }
                 if payload?["input_sent"] as? Bool == true || (payload?["steps_done"] as? Int ?? 0) > 0
@@ -368,14 +392,17 @@ final class AppleAssistant: AssistantLink {
             }
             return .init(worked: reply.succeeded, problem: problem, texts: Self.texts(reply),
                          settled: payload?["settled"] as? Bool, screenChanged: payload?["screen_changed"] as? Bool)
-        }, mind: provider ?? .init(route: { [weak self] request in
+        }, mind: provider ?? .init(onDevice: true, route: { [weak self] request in
             try await Self.think(self) { try await AppleMind.route(request) }
         }, answer: { [weak self] request, screen in
             try await Self.think(self) { try await AppleMind.answer(request, screen: screen) }
         }, tell: { [weak self] request in
             try await Self.think(self) { try await AppleMind.tell(request) }
         }, next: { [weak self] request, screen, done in
-            try await Self.think(self) { try await AppleMind.next(request, screen: screen, done: done) }
+            let decision = try await Self.think(self) { try await AppleMind.next(request, screen: screen, done: done) }
+            self?.times.add("apple model decision", 0)
+            if case .act = decision { self?.times.add("apple model proposed action", 0) }
+            return decision
         }), pause: { [weak self] seconds in
             self?.progress = "Apple’s AI needs a short break. Going on in \(Int(seconds)) seconds."
             self?.times.add("refused by Apple", seconds)
@@ -386,6 +413,10 @@ final class AppleAssistant: AssistantLink {
             case .screen: self?.times.add("answer missing: not on the page", 0)
             case .unclear: self?.times.add("place unclear", 0)
             case .mapped: self?.times.add("place from Inky's map", 0)
+            case .tapPlanning: self?.times.add("ordered tap planning", 0)
+            case .tapRejected: self?.times.add("rejected model tap", 0)
+            case .keypadMissing: self?.times.add("unverified keypad", 0)
+            case .digitMismatch: self?.times.add("digit mismatch", 0)
             case .openRouterFreeStep: self?.times.add("wand OpenRouter free step", 0)
             case .localDigitPlan:
                 usedLocalDigits()

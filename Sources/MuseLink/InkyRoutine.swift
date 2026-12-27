@@ -64,6 +64,27 @@ public struct InkyRoutine: Identifiable, Codable, Equatable, Sendable {
         return texts.filter { MuseText.fold($0.text) == wanted }
     }
 
+    /// Resuming Settings can restore a subpage. Never treat an arbitrary visible
+    /// target as a reason to omit a tap. Require the known navigation path and
+    /// distinct page landmarks, and still run the owner's following check.
+    private func alreadyOnPage(after index: Int, texts: [String]) -> Bool {
+        guard index + 2 < lines.count, MuseText.fold(lines[index]) == "open settings",
+              case .tap(let targets) = Self.step(lines[index + 1]),
+              let heading = targets.first.map(MuseText.fold),
+              case .see(let labels) = Self.step(lines[index + 2]),
+              let expected = labels.first.map(MuseText.fold) else { return false }
+        let landmarks: [String]
+        switch heading {
+        case "general": landmarks = ["about", "software update", "iphone storage"]
+        case "display & brightness": landmarks = ["text size", "bold text", "night shift"]
+        case "accessibility": landmarks = ["voiceover", "zoom", "display & text size"]
+        default: return false
+        }
+        func unique(_ label: String) -> Bool { texts.filter { $0 == label }.count == 1 }
+        return unique(heading) && landmarks.contains(expected) && unique(expected)
+            && landmarks.contains { $0 != expected && unique($0) }
+    }
+
     /// A lost acknowledgement never causes an action to be sent again.
     /// Only read-only checks can be attempted a second time.
     @MainActor public func run(
@@ -80,8 +101,14 @@ public struct InkyRoutine: Identifiable, Codable, Equatable, Sendable {
                 return "No safe screen check to resume."
             }
         }
+        var previousTexts: [String] = []
+        var skipNavigation = false
         for (index, line) in lines.enumerated().dropFirst(fromCheck ?? 0) {
             try Task.checkCancellation()
+            if skipNavigation {
+                skipNavigation = false
+                continue
+            }
             guard let step = Self.step(line) else { throw CancellationError() }
             let checking: Bool
             if case .see = step { checking = true } else { checking = false }
@@ -93,9 +120,30 @@ public struct InkyRoutine: Identifiable, Codable, Equatable, Sendable {
                 let reply = try await perform(MusePlan(steps: [step], exactLabels: true))
                 try Task.checkCancellation()
                 let payload = reply.body["payload"] as? [String: Any]
-                if reply.succeeded, payload?["settled"] as? Bool == true,
-                   checking ? payload?["outcome"] as? String == "verified" : payload?["screen_changed"] as? Bool == true {
-                    break
+                let settled = payload?["settled"] as? Bool == true
+                let texts = (payload?["texts"] as? [[String: Any]] ?? []).compactMap {
+                    ($0["text"] as? String).map(MuseText.fold)
+                }
+                if reply.succeeded {
+                    if settled, alreadyOnPage(after: index, texts: texts) {
+                        skipNavigation = true
+                        previousTexts = texts
+                        break
+                    }
+                    if settled, checking ? payload?["outcome"] as? String == "verified" : payload?["screen_changed"] as? Bool == true {
+                        previousTexts = texts
+                        break
+                    }
+                    // Input was delivered, but the transition may still be in flight.
+                    // The only safe next step is a fresh exact check of a label that
+                    // wasn't already present. A failed or declined tap never gets here.
+                    if case .tap(let targets) = step, let target = targets.first.map(MuseText.fold),
+                       previousTexts.filter({ $0 == target }).count == 1,
+                       index + 1 < lines.count, case .see(let labels) = Self.step(lines[index + 1]),
+                       let expected = labels.first.map(MuseText.fold), !previousTexts.contains(expected) {
+                        progress("Checking the screen…")
+                        break
+                    }
                 }
                 if checking && attempt == 0 && payload?["input_sent"] as? Bool != true {
                     try await Task.sleep(for: .milliseconds(350))

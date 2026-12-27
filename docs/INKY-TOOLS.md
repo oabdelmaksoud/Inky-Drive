@@ -25,6 +25,14 @@ Select the wand, start sharing, wait for Listening and say “Run routine Genera
 - An uncertain input stops execution. An interrupted See can be checked again by saying “Resume routine” within one minute in the same session. The check must succeed before any remaining steps run. Inky clears the checkpoint before dispatching input. Say “Stop” to cancel.
 - To teach Inky, select **Learn from my next wand session**, demonstrate using wand voice commands, then stop sharing. Review the captured labels, add a final See and save. Typed content and manual taps are unsupported. Learning stops at unsupported or unsettled actions. Review every step before saving.
 
+## Ordered voice requests
+
+Choose **On this iPhone** and wait for Listening. For a sequence, repeat the verb so each requested tap is unambiguous. For example, with Calculator cleared, say “In Calculator, tap half of sixteen, then tap the square root of nine, then tap double three.” Check that the display reads 836.
+
+Inky resolves literal button names locally. For an indirect tap, Apple Intelligence receives the current instruction and visible labels. A supported arithmetic expression provides a separate check on the proposed digit. Inky stops on a mismatch. Each tap still needs a fresh target and the current approval policy applies.
+
+For saved routines, use a short distinctive name. If two saved names fit what you said, Inky asks for clarification. A successful tap with uncertain screen motion can proceed to a read-only check for a new label. An unconfirmed input never triggers an automatic second tap.
+
 ## Memory and replies
 
 Save a named preference under **Personal memory**. Say “Recall my coffee order” in a wand session or “Repeat your answer” for the last response. Inky treats memory contents as text. It does not inject them into provider prompts. Routine names, steps and preferences are stored in a file protected by iOS Data Protection. Swipe to delete a saved item. Removing it does not delete earlier replies. Keep secrets out of labels and preferences because replies can appear in history, on the Lock Screen or in shared frames.

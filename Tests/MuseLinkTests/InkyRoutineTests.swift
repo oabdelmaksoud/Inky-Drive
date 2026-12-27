@@ -40,6 +40,64 @@ import Foundation
         #expect(message.hasPrefix("Stopped"))
     }
 
+    @Test(arguments: ["missing", "moving", "unchanged"])
+    func delayedTapUsesFreshReadOnlyProof(_ mode: String) async throws {
+        var calls: [MusePlan.Step] = []
+        let message = try await example.run(progress: { _ in }) { plan in
+            #expect(plan.exactLabels)
+            calls += plan.steps
+            switch calls.count {
+            case 1:
+                return .ok(["settled": true, "screen_changed": true, "texts": [["text": "General"]]])
+            case 2:
+                if mode == "missing" { return .ok() }
+                return .ok(["settled": mode != "moving", "screen_changed": false])
+            default:
+                return .ok(["settled": true, "outcome": "verified", "texts": [["text": "About"]]])
+            }
+        }
+        #expect(calls == [.open(names: ["Settings"]), .tap(labels: ["General"]), .see(labels: ["About"])])
+        #expect(message.hasPrefix("Finished"))
+    }
+
+    @Test func restoredSettingsRequiresFreshConfirmation() async throws {
+        var calls: [MusePlan.Step] = []
+        let message = try await example.run(progress: { _ in }) { plan in
+            #expect(plan.exactLabels)
+            calls += plan.steps
+            return .ok(["settled": true, "screen_changed": false, "outcome": "verified",
+                        "texts": ["General", "About", "Software Update"].map { ["text": $0] }])
+        }
+        #expect(calls == [.open(names: ["Settings"]), .see(labels: ["About"])])
+        #expect(message.hasPrefix("Finished"))
+    }
+
+    @Test func existingLabelCannotProveUncertainTap() async throws {
+        var calls: [MusePlan.Step] = []
+        let message = try await example.run(progress: { _ in }) { plan in
+            calls += plan.steps
+            return .ok(["settled": true, "screen_changed": calls.count == 1,
+                        "texts": ["General", "About", "Software Update available"].map { ["text": $0] }])
+        }
+        #expect(calls == [.open(names: ["Settings"]), .tap(labels: ["General"])])
+        #expect(message.hasPrefix("Stopped"))
+    }
+
+    @Test func delayedTapCannotBlindlyContinue() async throws {
+        let routine = InkyRoutine(name: "Details", script: "Open Settings\nTap General\nSee About\nTap About\nSee Model")!
+        var calls: [MusePlan.Step] = []
+        let message = try await routine.run(progress: { _ in }) { plan in
+            calls += plan.steps
+            if calls.count == 1 {
+                return .ok(["settled": true, "screen_changed": true, "texts": [["text": "General"]]])
+            }
+            if calls.count == 2 { return .ok(["settled": false]) }
+            return .ok(["settled": true, "outcome": "not_verified"])
+        }
+        #expect(calls == [.open(names: ["Settings"]), .tap(labels: ["General"]), .see(labels: ["About"]), .see(labels: ["About"])])
+        #expect(message.contains("couldn’t confirm"))
+    }
+
     @Test func confirmationOnlyRetriesObservation() async throws {
         var calls: [MusePlan.Step] = []
         let result = try await example.run(progress: { _ in }) { plan in

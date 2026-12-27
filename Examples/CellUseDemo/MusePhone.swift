@@ -21,6 +21,16 @@ import UIKit
             let original = seen + named
             return original + calculatorKeys.filter { !original.contains($0) }
         }
+        var planningTexts: [MuseText] {
+            WandEvidence.planningLabels(texts, keys: calculatorKeys)
+        }
+        func exactButtons(_ label: String) -> [MuseText] {
+            if label.count == 1, label.first?.isNumber == true,
+               let keys = MuseText.calculatorMatches(label, keys: calculatorKeys) {
+                return keys
+            }
+            return InkyRoutine.exact(label, in: texts)
+        }
         func tapMatches(_ label: String) -> [MuseText] {
             MuseText.calculatorMatches(label, keys: calculatorKeys)
                 ?? MuseText.matches(label, in: seen, thenNamed: named)
@@ -205,7 +215,7 @@ import UIKit
         case .disagreed: times.add("elements: didn’t match the picture", 0)
         case .nothing: times.add("elements: none", 0)
         }
-        let calculatorKeys = !apple && (autonomy == .handsFree || autoApproveAll) && !hasTyped
+        let calculatorKeys = (apple || autonomy == .handsFree || autoApproveAll) && !hasTyped
             ? await MuseScreenReader.calculatorKeys(in: frame.image, seen: seen + named) : []
         try Task.checkCancellation()
         let grid = MuseGrid(frame.image)
@@ -235,7 +245,7 @@ import UIKit
         let look = try await look(forReply: true)
         told = look.grid
         var payload: [String: Any] = ["width": Int(look.coordinates.width), "height": Int(look.coordinates.height),
-                                      "texts": look.coordinates.json(look.texts)]
+                                      "texts": look.coordinates.json(apple ? look.planningTexts : look.texts)]
         if image || shouldUpload, let jpeg = await MuseScreenReader.jpeg(of: look.frame.image,
                                                                               size: CGSize(width: look.coordinates.width, height: look.coordinates.height)) {
             if image {
@@ -255,13 +265,24 @@ import UIKit
     private func result(since acted: Date, before: MuseGrid?) async throws -> [String: Any] {
         let start = ContinuousClock.now
         do {
-            let deadline = min(start, lastInput) + .seconds(Self.replyTime)
+            let deadline = min(start + .seconds(apple ? 2 : 0), lastInput) + .seconds(Self.replyTime)
             let window = MuseSettling.ReplyWindow(start: start, replyDeadline: deadline)
-            let (settled, frame) = try await postActionFrame(since: acted, until: window.deadline, reply: window)
+            var (settled, frame) = try await postActionFrame(since: acted, until: window.deadline, reply: window)
+            // A moving reply is useful to a person, but is not a safe starting
+            // point for another tap. Wait for a newer quiet frame once, without
+            // replaying input. Preserve time for OCR inside the action budget.
+            if apple && !settled && lastInput > .now + .seconds(5) {
+                times.add("waiting for settled evidence", 0)
+                let retryEnd = min(lastInput, ContinuousClock.now + .seconds(2))
+                (settled, frame) = try await postActionFrame(since: frame.metadata.receivedAt,
+                                                             until: retryEnd, reply: nil)
+                if settled { times.add("recovered settled evidence", 0) }
+            }
             let look = try await look(at: frame, before: deadline, forReply: true)
-            times.add("verified screen", since: start)
+            if settled { times.add("verified screen", since: start) }
+            else { times.add("unsettled screen", since: start) }
             told = look.grid
-            var payload: [String: Any] = ["texts": look.coordinates.json(look.texts), "settled": settled]
+            var payload: [String: Any] = ["texts": look.coordinates.json(apple ? look.planningTexts : look.texts), "settled": settled]
             if let before, let now = look.grid { payload["screen_changed"] = now.change(from: before) > MuseGrid.still }
             return payload
         } catch let error as MuseCommandError {
@@ -501,7 +522,7 @@ import UIKit
             }
         case .label(let label, let index):
             labelRisk = safety.refusal(tapOn: label) != nil
-            let found = exactLabels ? InkyRoutine.exact(label, in: look.texts) : look.tapMatches(label)
+            let found = exactLabels ? look.exactButtons(label) : look.tapMatches(label)
             if exactLabels && found.count != 1 {
                 throw MuseCommandError("the saved button is missing or ambiguous")
             }
@@ -541,7 +562,7 @@ import UIKit
                                        at: point, in: look)
         }
         if exactLabels, case .label(let name, _) = target {
-            let matches = InkyRoutine.exact(name, in: checked.texts)
+            let matches = checked.exactButtons(name)
             guard matches.count == 1, matches[0].box.contains(point) else {
                 throw MuseCommandError("the saved button changed before tapping")
             }
@@ -740,7 +761,9 @@ import UIKit
                 _ = try await waitUntilReady()
                 try Task.checkCancellation()
                 if opened { return }
-                if name.lowercased() == "calculator" && (path == .launchExpired || path == .launchTimeout) {
+                let calculator = name.lowercased() == "calculator"
+                let settings = apple && name.lowercased() == "settings"
+                if (calculator || settings) && (path == .launchExpired || path == .launchTimeout) {
                     let deadline = min(lastInput, ContinuousClock.now + .seconds(3))
                     var after = Date()
                     while connected, ContinuousClock.now < deadline {
@@ -749,8 +772,9 @@ import UIKit
                         let labels = try await texts(of: picture, compact: false)
                         try Task.checkCancellation()
                         if connected, outsideThisApp, geometry(of: picture) != nil, ContinuousClock.now < deadline,
-                           AppleWork.visibleCalculatorKeypad(labels.map(\.text)) {
-                            times.add("launch verified by keypad", since: start)
+                           calculator ? AppleWork.visibleCalculatorKeypad(labels.map(\.text)) : WandEvidence.confirmsSettings(labels.map(\.text)) {
+                            if calculator { times.add("launch verified by keypad", since: start) }
+                            else { times.add("launch verified by page", since: start) }
                             return
                         }
                     }
@@ -880,8 +904,8 @@ import UIKit
                 let look = try await look(before: apple ? min(end, readEnd) : readEnd)
                 if let label = labels.first(where: {
                     if exactLabels {
-                        let count = InkyRoutine.exact($0, in: look.texts).count
-                        return forTap ? count == 1 : count > 0
+                        if forTap { return look.exactButtons($0).count == 1 }
+                        return !InkyRoutine.exact($0, in: look.texts).isEmpty
                     }
                     return forTap ? !look.tapMatches($0).isEmpty : !MuseText.matches($0, in: look.texts).isEmpty
                 }) { return (label, look) }
