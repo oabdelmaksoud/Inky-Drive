@@ -249,6 +249,9 @@ enum PreparationStep: UInt8 {
             }
             guard eligible() else { throw DiscoveryIssue.vpnDisconnected }
             var stopping = localConnection.status == .disconnecting
+            #if os(iOS) && DEBUG
+            StartTrace.note("vpn interrupted " + localConnection.recoveryState)
+            #endif
             let observation = await verification(for: selected.id.rawValue)
             try Task.checkCancellation()
             // A quick restart can leave verification running while iOS publishes
@@ -274,6 +277,9 @@ enum PreparationStep: UInt8 {
             SkyPhoneAnalytics.discovery("vpnRecoveryRequested", restarted:true)
             let connected = try? await localConnection.recoverInterruptedStart(eligible: eligible)
             try Task.checkCancellation()
+            #if os(iOS) && DEBUG
+            StartTrace.note("vpn retry connected=\(connected == true) eligible=\(eligible()) " + localConnection.recoveryState)
+            #endif
             let latest = await verification(for: selected.id.rawValue)
             try Task.checkCancellation()
             if let latest, latest.0 > beforeRecovery {

@@ -27,6 +27,14 @@ public final class CellUseTunnelController {
 
     private var sharedRoute: ExistingLocalRoute.Route?
     public var usingExistingRoute: Bool { sharedRoute != nil }
+    #if DEBUG
+    /// State flags only. Do not log interface names, addresses or profiles.
+    public var recoveryState: String {
+        let resumable = manager.map { canResume($0) } ?? false
+        let count = (try? ExistingLocalRoute.activeTunnels().count) ?? -1
+        return "status=\(status.rawValue) resumable=\(resumable) interfaces=\(count) manual=\(manualStartGeneration > 0)"
+    }
+    #endif
     public var status: NEVPNStatus {
         if let sharedRoute { return ExistingLocalRoute.current() == sharedRoute ? .connected : .disconnected }
         return manager?.connection.status ?? .invalid
