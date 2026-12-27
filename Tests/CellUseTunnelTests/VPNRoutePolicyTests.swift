@@ -3,6 +3,55 @@ import Testing
 
 @Suite @MainActor
 struct VPNRoutePolicyTests {
+    @Test func reusedRouteRequiresKnownOwnerAndOriginalCompanions() async throws {
+        #expect(VPNRoutePolicy.ReusedRoute(active: [4, 8], own: 9) == nil)
+        #expect(VPNRoutePolicy.ReusedRoute(active: [0, 4], own: 0) == nil)
+        let baseline = try #require(VPNRoutePolicy.ReusedRoute(active: [4, 8, 9], own: 9))
+        for changed: Set<UInt32> in [[], [4], [4, 8, 9], [4, 8, 12], [4, 12]] {
+            let resumed = try await baseline.permitsResume(observed: changed, current: {
+                Issue.record("A changed set cannot be resampled into an approval")
+                return [4, 8]
+            }, physicalPeer: { true }, eligible: { true })
+            #expect(!resumed)
+        }
+    }
+
+    @Test(arguments: ["unchanged", "appeared", "removed", "replaced", "routed", "stopped"])
+    func reusedRouteChecksBothSamplesAndDestination(_ transition: String) async throws {
+        let baseline = try #require(VPNRoutePolicy.ReusedRoute(active: [4, 8, 9], own: 9))
+        var checks = 0
+        let resumed = try await baseline.permitsResume(observed: [4, 8], current: {
+            switch transition {
+            case "appeared": [4, 8, 12]
+            case "removed": [4]
+            case "replaced": [4, 12]
+            default: [4, 8]
+            }
+        }, physicalPeer: { transition != "routed" }, eligible: {
+            checks += 1
+            return checks == 1 || transition != "stopped"
+        })
+        #expect(resumed == (transition == "unchanged"))
+        #expect(checks == 2)
+    }
+
+    @Test func cancelledResumeNeverScansAgain() async throws {
+        let baseline = try #require(VPNRoutePolicy.ReusedRoute(active: [4, 9], own: 9))
+        let attempt = Task { @MainActor in
+            try await baseline.permitsResume(observed: [4], current: {
+                Issue.record("A cancelled attempt reached a second sample")
+                return [4]
+            }, physicalPeer: { true }, eligible: {
+                withUnsafeCurrentTask { $0?.cancel() }
+                return true
+            })
+        }
+        do {
+            _ = try await attempt.value
+            Issue.record("Cancelled recovery completed")
+        } catch is CancellationError {}
+    }
+
     @Test func ownedRouteNeverFallsBackToAnotherProvider() throws {
         #expect(throws: TunnelError.invalidConfiguration) {
             try VPNRoutePolicy.canReuseSharedRoute(requireOwnProvider: true, embedded: false, configuration: .standard)

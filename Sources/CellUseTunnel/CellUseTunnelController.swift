@@ -12,6 +12,7 @@ public final class CellUseTunnelController {
     public let hasEmbeddedProvider: Bool
     private let requireOwnProvider: Bool
     private var manager: NETunnelProviderManager?
+    private var reusedRoute: VPNRoutePolicy.ReusedRoute?
     private var busy = false
     private var cancelled = false
     /// Changes only when an explicit connect starts our own tunnel. Reading
@@ -52,6 +53,7 @@ public final class CellUseTunnelController {
         defer { busy = false }
 
         sharedRoute = nil
+        reusedRoute = nil
         let allowShared = try VPNRoutePolicy.canReuseSharedRoute(
             requireOwnProvider: requireOwnProvider, embedded: hasEmbeddedProvider, configuration: configuration)
         guard hasEmbeddedProvider else {
@@ -135,7 +137,11 @@ public final class CellUseTunnelController {
     }
 
     private func canResume(_ manager: NETunnelProviderManager) -> Bool {
-        guard manager.connection.status == .disconnected, manager.isEnabled,
+        manager.connection.status == .disconnected && isStandardProfile(manager)
+    }
+
+    private func isStandardProfile(_ manager: NETunnelProviderManager) -> Bool {
+        guard manager.isEnabled,
               !manager.isOnDemandEnabled,
               let tunnel = manager.protocolConfiguration as? NETunnelProviderProtocol,
               tunnel.providerBundleIdentifier == providerBundleIdentifier,
@@ -167,6 +173,16 @@ public final class CellUseTunnelController {
                   (try? TunnelConfiguration(providerValues: tunnel?.providerConfiguration)) == configuration
             else { throw TunnelError.configurationInUse }
             try await waitUntilConnected(manager)
+            try checkCancellation()
+            // Identify our own /32 while it is still live. Never infer the
+            // companion set later from an already disconnected profile.
+            if configuration == .standard, isStandardProfile(manager),
+               let own = ExistingLocalRoute.current(),
+               own.address == inet_addr(TunnelConfiguration.standard.interfaceAddress),
+               let active = try? ExistingLocalRoute.activeTunnels(),
+               ExistingLocalRoute.current() == own, manager.connection.status == .connected {
+                reusedRoute = .init(active: active, own: own.index)
+            }
             return true
         case .disconnecting: throw TunnelError.operationInProgress
         default: return false
@@ -189,6 +205,7 @@ public final class CellUseTunnelController {
               try ExistingLocalRoute.activeTunnels() == [own.index] else { return false }
         busy = true
         defer { busy = false }
+        reusedRoute = nil
         manager.connection.stopVPNTunnel()
         while manager.connection.status != .disconnected {
             try checkCancellation()
@@ -216,6 +233,8 @@ public final class CellUseTunnelController {
         guard sharedRoute == nil, !busy, let manager, eligible() else { return false }
         busy = true
         defer { busy = false }
+        let baseline = reusedRoute
+        reusedRoute = nil
         // A preference reload can outlive a stop or another route transition.
         // Only an already interrupted start can request the existing single restart.
         let interrupted = manager.connection.status == .disconnected
@@ -229,8 +248,17 @@ public final class CellUseTunnelController {
         switch manager.connection.status {
         case .connected: return true
         case .disconnected:
-            // Automatic recovery has no current user decision.
-            guard interrupted, try ExistingLocalRoute.activeTunnels().isEmpty else { return false }
+            guard interrupted, canResume(manager) else { return false }
+            let active = try ExistingLocalRoute.activeTunnels()
+            if !active.isEmpty {
+                guard let baseline, try await baseline.permitsResume(
+                    observed: active, current: ExistingLocalRoute.activeTunnels,
+                    physicalPeer: ExistingLocalRoute.peerUsesPhysicalInterface,
+                    eligible: { !self.cancelled && eligible() && self.canResume(manager) }
+                ) else { return false }
+            }
+            try checkCancellation()
+            guard eligible(), canResume(manager) else { return false }
             try manager.connection.startVPNTunnel()
         case .connecting, .reasserting: break
         default: return false
@@ -242,6 +270,7 @@ public final class CellUseTunnelController {
     /// Stops only the profile selected by this controller, including pending startup.
     public func disconnect() {
         cancelled = true
+        reusedRoute = nil
         if sharedRoute != nil { sharedRoute = nil; return }
         manager?.connection.stopVPNTunnel()
     }

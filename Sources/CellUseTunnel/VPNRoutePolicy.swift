@@ -3,6 +3,27 @@
 struct VPNRoutePolicy {
     private let approved: Set<UInt32>
 
+    /// Unlike switch approval, a reused route requires the exact same set
+    /// of companion interfaces before and after a short settling interval.
+    struct ReusedRoute {
+        private let companions: Set<UInt32>
+
+        init?(active: Set<UInt32>, own: UInt32) {
+            guard own != 0, active.contains(own) else { return nil }
+            companions = active.subtracting([own])
+        }
+
+        @MainActor
+        func permitsResume(observed: Set<UInt32>, current: () throws -> Set<UInt32>,
+                           physicalPeer: () -> Bool, eligible: () -> Bool) async throws -> Bool {
+            try Task.checkCancellation()
+            guard !observed.isEmpty, observed == companions, eligible() else { return false }
+            try await Task.sleep(for: .milliseconds(250))
+            try Task.checkCancellation()
+            return try eligible() && current() == companions && physicalPeer()
+        }
+    }
+
     /// Decide before probing a foreign interface or accessing VPN preferences.
     static func canReuseSharedRoute(requireOwnProvider: Bool, embedded: Bool,
                                     configuration: TunnelConfiguration) throws -> Bool {

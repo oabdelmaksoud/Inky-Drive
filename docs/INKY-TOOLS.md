@@ -8,6 +8,8 @@ While Inky is idle, tap the stack beside Settings or use **Open Inky tools** in 
 
 **Before sharing** checks saved setup, permissions, the network path, VPN status and device conditions. Refresh after changing Settings. A saved account or pairing still needs a live check at startup.
 
+If Inky’s VPN drops during startup, Inky can retry the existing enabled profile once. When no other tunnel interfaces are active, the usual single-profile recovery applies. If other tunnel interfaces are active, Inky requires the same set it saw alongside its working VPN, checks again after a short wait and verifies that the peer still routes over Wi-Fi or cellular. If these checks fail, use **Reconnect** after checking your network.
+
 ## Run a routine
 
 Choose **New routine** and give it a short spoken name such as *General settings*. Review the steps and save.
@@ -30,6 +32,12 @@ Select the wand, start sharing, wait for Listening and say “Run routine Genera
 Choose **On this iPhone** and wait for Listening. For a sequence, repeat the verb so each requested tap is unambiguous. For example, with Calculator cleared, say “In Calculator, tap half of sixteen, then tap the square root of nine, then tap double three.” Check that the display reads 836.
 
 Inky resolves literal button names locally. For an indirect tap, Apple Intelligence receives the current instruction and visible labels. A supported arithmetic expression provides a separate check on the proposed digit. Inky stops on a mismatch. Each tap still needs a fresh target and the current approval policy applies.
+
+For Calculator, request up to six taps. To try repeated digits, start at zero and say “In Calculator, tap half of sixteen, then tap four plus four, then tap the square root of nine.” Check for **883**. Inky looks for the display to advance between repeated taps. If it cannot confirm progress, check the display before continuing.
+
+For navigation, try “Open Settings, then tap General, then check About, then check Software Update.” The on-device planner uses exact visible labels for these checks. It can skip a tap when a page heading and two landmarks confirm the destination is already open. Checking Software Update leaves the row unopened.
+
+Within a minute of a completed task, ask “How many steps?” or “What was the last number?” in the same session. Inky can recall a verified Calculator display of up to six digits. A new task replaces this brief summary.
 
 For saved routines, use a short distinctive name. If two saved names fit what you said, Inky asks for clarification. A successful tap with uncertain screen motion can proceed to a read-only check for a new label. An unconfirmed input never triggers an automatic second tap.
 
