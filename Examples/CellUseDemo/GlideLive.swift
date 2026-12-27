@@ -221,6 +221,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
             }
         }
         var islandRequested: Bool?
+        if let next, next.kind == .progress { activity.showProgress(next.text) }
         if let next, next.showsInLiveActivity {
             let preview = next.preview
             if next.needsAlert {

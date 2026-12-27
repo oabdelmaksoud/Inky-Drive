@@ -55,8 +55,9 @@ private struct NotePreview: View {
 
     var body: some View {
         Text(verbatim:note.text)
-            .font(.subheadline)
+            .font(.subheadline.weight(.medium))
             .lineLimit(textSize.isAccessibilitySize ? 1 : maxLines)
+            .allowsTightening(true)
             .fixedSize(horizontal:false,vertical:true)
             .privacySensitive()
     }
@@ -105,16 +106,44 @@ private struct CollapsedReply: View {
     }
 }
 
-private struct NoteBadge: View {
-    let note: SessionNote
+private struct SessionStatus: View {
+    let state: SkydiveAttributes.ContentState
+
+    private var indicator: (symbol: String, tint: Color) {
+        if let issue = state.issue {
+            switch issue {
+            case .screen, .touch: return ("arrow.triangle.2.circlepath", .orange)
+            case .muted, .interrupted: return ("mic.slash.fill", .orange)
+            case .confirmation, .safety: return ("hand.raised.fill", .orange)
+            default: return ("exclamationmark.circle.fill", .orange)
+            }
+        }
+        if let progress = state.progress {
+            switch progress {
+            case .checking: return ("viewfinder", .cyan)
+            case .scrolling: return ("arrow.up.arrow.down", .cyan)
+            case .working, .step: return ("ellipsis.circle.fill", .cyan)
+            }
+        }
+        switch state.phase {
+        case .sharing: return ("waveform", .cyan)
+        case .voiceOff: return ("mic.slash.fill", .secondary)
+        case .ready: return ("ellipsis", .secondary)
+        case .paused: return ("pause.fill", .secondary)
+        case .feedback(let note):
+            switch note.kind {
+            case .help: return ("exclamationmark.circle.fill", .orange)
+            case .done: return ("checkmark.circle.fill", .mint)
+            case .progress: return ("ellipsis.circle.fill", .cyan)
+            case .reply: return ("text.bubble.fill", .cyan)
+            }
+        }
+    }
 
     var body: some View {
-        let symbol = note.kind == .help ? "exclamationmark.circle.fill" : "bubble.left.fill"
-        let tint: Color = note.kind == .help ? .orange : .cyan
-        Image(systemName:symbol)
-            .font(.caption2)
-            .foregroundStyle(tint)
-            .accessibilityLabel(note.kind == .help ? "Inky needs help" : "Inky reply")
+        Image(systemName:indicator.symbol)
+            .foregroundStyle(indicator.tint)
+            .accessibilityLabel(state.title)
     }
 }
 
@@ -126,16 +155,16 @@ private struct NoteBadge: View {
                 VStack(alignment:.leading,spacing:3) {
                     HStack(spacing:6) {
                         Text("Inky").font(.headline)
-                        if let note = context.state.feedbackNote, note.needsAlert {
-                            Text(context.state.title).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                        }
+                        SessionStatus(state:context.state).font(.caption).accessibilityHidden(true)
+                        Text(context.state.title).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                            .lineLimit(1)
                     }
                     if let issue = context.state.issue {
-                        Text(issue.title).font(.subheadline).foregroundStyle(.secondary)
-                    } else if let note = context.state.feedbackNote, note.needsAlert {
+                        Text(issue.hint).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
+                    } else if let note = context.state.feedbackNote, note.needsAlert || note.kind == .done {
                         NotePreview(note:note)
-                    } else {
-                        Text(context.state.sharingActive ? "Sharing screen and microphone" : context.state.title)
+                    } else if context.state.sharingActive {
+                        Text("Sharing screen and microphone")
                             .font(.subheadline).foregroundStyle(.secondary)
                     }
                 }
@@ -145,8 +174,16 @@ private struct NoteBadge: View {
             .widgetURL(context.state.feedbackNote?.kind == .reply || context.state.hasUnreadUpdate ? SkydiveAttributes.replyURL : nil)
         } dynamicIsland: { context in
             let hasReply = context.state.feedbackNote?.kind == .reply
-            let previewLines = hasReply && context.state.issue == nil ? 4 : 3
+            let previewLines = context.state.issue != nil ? 2 : (hasReply ? 4 : 3)
             let smallBadge = Badge(provider:context.attributes.provider, size:22, unread:context.state.hasUnreadUpdate)
+            let statusBadge = smallBadge
+                .overlay(alignment:.bottomTrailing) {
+                    if context.state.issue != nil || context.state.progress != nil || context.state.feedbackNote?.kind == .help {
+                        SessionStatus(state:context.state)
+                            .font(.system(size:10, weight:.bold))
+                            .padding(1).background(.black, in:Circle())
+                    }
+                }
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
                     Badge(provider:context.attributes.provider, size:40, unread:context.state.hasUnreadUpdate)
@@ -154,9 +191,10 @@ private struct NoteBadge: View {
                 DynamicIslandExpandedRegion(.trailing) {
                     if hasReply {
                         Link(destination:SkydiveAttributes.replyURL) {
-                            Image(systemName:"chevron.right")
+                            Text("Read")
                                 .font(.caption.weight(.semibold))
-                                .foregroundStyle(.secondary)
+                                .lineLimit(1).minimumScaleFactor(0.8)
+                                .foregroundStyle(.cyan)
                                 .frame(width:44,height:44)
                                 .contentShape(Rectangle())
                         }
@@ -166,8 +204,8 @@ private struct NoteBadge: View {
                 DynamicIslandExpandedRegion(.center) {
                     VStack(spacing:3) {
                         Text("Inky").font(.headline)
-                        if !hasReply {
-                            Text(context.state.title).font(.caption).foregroundStyle(.secondary)
+                        if !hasReply || context.state.issue != nil || context.state.progress != nil {
+                            Text(context.state.title).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                         }
                     }
                 }
@@ -175,7 +213,7 @@ private struct NoteBadge: View {
                     VStack(alignment:.leading,spacing:4) {
                         if let issue = context.state.issue {
                             Text(issue.hint).font(.caption).foregroundStyle(.secondary)
-                                .lineLimit(context.state.feedbackNote == nil ? nil : 1)
+                                .lineLimit(2)
                         }
                         if case .feedback(let note) = context.state.phase {
                             NotePreview(note:note,maxLines:previewLines)
@@ -186,34 +224,25 @@ private struct NoteBadge: View {
                     .padding(.horizontal,8).padding(.bottom,6)
                 }
             } compactLeading: {
-                smallBadge
+                if hasReply { statusBadge } else { smallBadge }
             } compactTrailing: {
                 Group {
                     if let reply = context.state.feedbackNote, reply.kind == .reply {
                         CollapsedReply(note:reply)
-                    } else if context.state.issue != nil {
-                        Image(systemName:"exclamationmark.circle").foregroundStyle(.orange)
-                            .accessibilityLabel(context.state.title)
-                    } else if let note = context.state.feedbackNote, note.needsAlert {
-                        NoteBadge(note:note)
-                    } else if context.state.sharingActive {
-                        Image(systemName:"mic.fill").foregroundStyle(.cyan).accessibilityLabel("Listening")
-                    } else if context.state.phase == .voiceOff {
-                        Image(systemName:"mic.slash.fill").accessibilityLabel(context.state.title)
-                    } else if context.state.phase == .ready {
-                        Image(systemName:"ellipsis")
                     } else {
-                        Image(systemName:"pause.fill").font(.caption2).foregroundStyle(.secondary)
+                        SessionStatus(state:context.state)
                     }
                 }
                 .frame(maxWidth:hasReply ? 70 : 22, maxHeight:22)
                 .transaction { $0.animation = nil }
             } minimal: {
-                if let reply = context.state.feedbackNote, reply.kind == .reply {
+                if context.state.issue != nil {
+                    statusBadge
+                } else if let reply = context.state.feedbackNote, reply.kind == .reply {
                     // A delivered reply may already be marked read. Keep a cue when the text cannot fit.
                     CollapsedReply(note:reply, minimalBadge:Badge(provider:context.attributes.provider, size:22, unread:true))
                 } else {
-                    smallBadge
+                    statusBadge
                 }
             }
             .widgetURL(hasReply || context.state.hasUnreadUpdate ? SkydiveAttributes.replyURL : nil)

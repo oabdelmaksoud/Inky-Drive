@@ -7,6 +7,7 @@ struct MuseHome: View {
     let model: ProbeModel
     let assistant: Assistant
     @AppStorage("skymuse.cloud.provider") private var cloudProvider = ""
+    @State private var tools = false
     @State private var live: MuseLive
     @State private var vpnChoice = VPNChoice(.session)
     @State private var editingModels = false
@@ -232,6 +233,9 @@ struct MuseHome: View {
             resetAutoApproval()
         }
         // Muse itself can end the pairing too.
+        .onChange(of: live.apple?.progress) { _, value in
+            if let value, !value.isEmpty, !live.isPaused { live.talk.activity.showProgress(value) }
+        }
         .onChange(of: live.link.paired) { _, paired in
             if !paired { resetPairingPermissions() }
         }
@@ -304,10 +308,13 @@ struct MuseHome: View {
             .accessibilityLabel("Replies").accessibilityIdentifier("muse.replies").padding(.top, 14)
         }
         .overlay(alignment: .topTrailing) {
-            Button { sheet = .settings } label: {
-                Image(systemName: "gearshape").font(.title3).frame(width: 44, height: 44).contentShape(Rectangle())
+            HStack(spacing: 0) {
+                if live.phase == .off && live.offlineProgress == nil && !live.offlineBusy { InkyToolsButton(model: model, presented: $tools).padding(.top, 14) }
+                Button { sheet = .settings } label: {
+                    Image(systemName: "gearshape").font(.title3).frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .accessibilityLabel("Settings").accessibilityIdentifier("muse.settings").padding(.top, 14)
             }
-            .accessibilityLabel("Settings").accessibilityIdentifier("muse.settings").padding(.top, 14)
             .disabled(live.phase == .preparing)
         }
     }
@@ -498,7 +505,7 @@ struct MuseHome: View {
         guard OfflineLaunch.shared.consume(onTimeout: {
             live.offlineShortcutTimedOut(model)
         }) else { return }
-        guard !editingModels, sheet == nil, !inbox.presented, live.isReady, phoneReady, sawGuide else {
+        guard !tools, !editingModels, sheet == nil, !inbox.presented, live.isReady, phoneReady, sawGuide else {
             if live.offlineProgress != nil { live.cancelOfflineStart(model) }
             else if live.phase == .off { problem = "Finish setting up \(name) first: tap the button below." }
             OfflineLaunch.shared.finish()
@@ -526,6 +533,7 @@ struct MuseHome: View {
     }
 
     private func primaryAction() {
+        guard !tools else { return }
         problem = ""
         if live.phase != .off { live.stop(); return }
         guard live.isReady else {

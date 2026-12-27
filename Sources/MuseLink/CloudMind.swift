@@ -263,7 +263,8 @@ public struct CloudMind {
             Choose one step. Example {"action":"tap","target":"Alarms"}. Use only tap (exact visible label),
             type (exact words dictated), enter, back, home, scroll up, scroll down, finished or impossible.
             Resolve indirect descriptions to visible labels, including digits. Return the exact label as a string.
-            Compare the ordered request with done and the latest screen. Choose only the next unfinished action.
+            Break the request into ordered goals. Match each to done and the latest screen, including repeated scroll counts.
+            Choose only the next unfinished action. If the page changed, find a new path to that same goal.
             Never repeat completed actions. Report finished only when verified. If uncertain return impossible.
             """, words, screen: screen, done: done, requiring: \.action)
             let target: String

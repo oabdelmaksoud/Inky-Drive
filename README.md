@@ -6,6 +6,7 @@
 <p align="center">iOS 27+ &nbsp; · &nbsp; Swift &amp; SwiftUI &nbsp; · &nbsp; Developer preview</p>
 <p align="center">
   <a href="docs/BUILD.md">Build for iPhone</a> &nbsp; · &nbsp;
+  <a href="docs/INKY-TOOLS.md">Routines and tools</a> &nbsp; · &nbsp;
   <a href="docs/screenshots/README.md">Screenshots</a> &nbsp; · &nbsp;
   <a href="docs/cloud-and-control.md">Providers</a> &nbsp; · &nbsp;
   <a href="docs/SECURITY.md">Privacy &amp; safety</a>

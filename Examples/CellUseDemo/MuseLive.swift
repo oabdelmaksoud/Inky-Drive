@@ -163,6 +163,7 @@ import UIKit
                 return .fail("Approval settings changed. Restart sharing.")
             }
             if command != .health { talk.noteCommand() }
+            if apple == nil && command != .health && !isPaused { talk.activity.showProgress("Working") }
             return await phone.handle(command, within: seconds)
         }
         if let apple { apple.onCommand = handle } else { link.onCommand = handle }
@@ -487,6 +488,7 @@ import UIKit
         dropouts?.finish()
         dropouts = nil
         talk.stop(cause)
+        if apple != nil { InkyLibrary.shared.finish() }
         apple?.disconnect()
         link.disconnect()
         phone?.cancel()

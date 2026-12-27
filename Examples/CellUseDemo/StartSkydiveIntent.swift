@@ -6,6 +6,7 @@ import Observation
 // from an old shortcut request or resume an explicitly paused session.
 @MainActor @Observable final class SkydiveLaunch {
     static let shared = SkydiveLaunch()
+    static let tools = SkydiveLaunch()
     private(set) var pending: Date?
 
     func request() { pending = Date() }
@@ -28,8 +29,23 @@ struct StartSkydiveIntent: AppIntent {
     }
 }
 
+struct InkyToolsIntent: AppIntent {
+    static let title: LocalizedStringResource = "Open Inky tools"
+    static let description = IntentDescription("Open routines and local checks while Inky is idle.")
+    static var supportedModes: IntentModes { .foreground(.immediate) }
+    static var authenticationPolicy: IntentAuthenticationPolicy { .requiresLocalDeviceAuthentication }
+
+    @MainActor func perform() async throws -> some IntentResult {
+        SkydiveLaunch.tools.request()
+        return .result()
+    }
+}
+
 struct SkydiveShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
+        AppShortcut(intent: InkyToolsIntent(), phrases: [
+            "Open \(.applicationName) tools"
+        ], shortTitle: "Inky tools", systemImageName: "square.stack.3d.up")
         AppShortcut(intent: StartSkydiveIntent(), phrases: [
             "Start \(.applicationName)",
             "Start a session in \(.applicationName)"

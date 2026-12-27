@@ -29,6 +29,8 @@ final class AppleAssistant: AssistantLink {
     private(set) var state = MuseLink.State.idle
     /// What it is doing with the request now.
     private(set) var progress = ""
+    private var check: (routine: InkyRoutine, index: Int, expires: ContinuousClock.Instant)?
+    private var lastAnswer: String?
     @ObservationIgnored var onCommand: (@MainActor (MuseCommand, Double) async -> MuseReply)?
     @ObservationIgnored let times: MuseTimes
     @ObservationIgnored private var handlers: MuseMessageHandlers?
@@ -87,6 +89,8 @@ final class AppleAssistant: AssistantLink {
     }
 
     func disconnect() {
+        check = nil
+        lastAnswer = nil
         preparing?.cancel()
         preparing = nil
         endMessages()
@@ -202,6 +206,7 @@ final class AppleAssistant: AssistantLink {
         case .ignore: return
         case .request: break
         case .stop, .clarify, .hold, .replace:
+            check = nil
             silenceReply?()
             cancel(keepingCorrection: decision == .hold)
             switch decision {
@@ -240,7 +245,9 @@ final class AppleAssistant: AssistantLink {
                 guard !Task.isCancelled, generation == current else { return }
                 finish()
                 switch result {
-                case .said(let text): handlers?.said(text)
+                case .said(let text):
+                    lastAnswer = text
+                    handlers?.said(text)
                 case .ignored: handlers?.ignored()
                 }
             } catch {
@@ -253,6 +260,41 @@ final class AppleAssistant: AssistantLink {
     }
 
     private func respond(to words: String, wav: Data) async throws -> AppleWork.Result {
+        let key = InkyRoutine.key(words)
+        if ["repeat the answer", "repeat your answer", "what did you say"].contains(key) {
+            return .said(lastAnswer ?? "There isn’t a previous answer in this session.")
+        }
+        if key.hasPrefix("recall my ") || key == "recall my" {
+            let name = String(key.dropFirst("recall my ".count))
+            let memory = InkyLibrary.shared.memories.first { $0.name == name }
+            return .said(memory?.value ?? "I don’t have that preference saved in Inky tools.")
+        }
+        let saved = check
+        check = nil
+        if key.hasPrefix("run routine ") || key == "run routine" || key == "resume routine" {
+            let routine: InkyRoutine
+            let start: Int?
+            if key == "resume routine" {
+                guard let saved, saved.expires > .now else {
+                    return .said("There’s no recent screen check to resume.")
+                }
+                routine = saved.routine
+                start = saved.index
+            } else {
+                let name = String(key.dropFirst("run routine ".count))
+                guard let item = InkyLibrary.shared.routines.first(where: { InkyRoutine.key($0.name) == name }) else {
+                    return .said("I couldn’t find that routine. Check its name in Inky tools.")
+                }
+                routine = item
+                start = nil
+            }
+            guard !InkyLibrary.shared.teaching else { return .said("Finish learning before running a routine.") }
+            return .said(try await routine.run(fromCheck: start, checkpoint: { index in
+                self.check = index.map { (routine, $0, ContinuousClock.now + .seconds(60)) }
+            }, progress: { self.progress = $0 }) { plan in
+                try await self.command(.run(plan), 60)
+            })
+        }
         if cloud {
             #if DEBUG && SKYMUSE_WG_CHECK
             if ProcessInfo.processInfo.arguments.contains("--check-wifi-live"),
@@ -315,15 +357,17 @@ final class AppleAssistant: AssistantLink {
             self?.progress = "Using the phone."
             guard let reply = try await self?.command(.run(plan), 60) else { throw CancellationError() }
             let problem = reply.body["error"] as? String ?? ""
+            let payload = reply.body["payload"] as? [String: Any]
+            InkyLibrary.shared.observe(plan, reply: reply)
             if !reply.succeeded {
-                let payload = reply.body["payload"] as? [String: Any]
                 if problem.contains(MuseSafety.howToAllow) { throw GlideError(AppleWork.protected) }
                 if payload?["input_sent"] as? Bool == true || (payload?["steps_done"] as? Int ?? 0) > 0
                     || problem.contains("approved screen") || problem.contains("stopped by the owner") {
                     throw GlideError("I stopped. Check the screen before asking again.")
                 }
             }
-            return .init(worked: reply.succeeded, problem: problem, texts: Self.texts(reply))
+            return .init(worked: reply.succeeded, problem: problem, texts: Self.texts(reply),
+                         settled: payload?["settled"] as? Bool, screenChanged: payload?["screen_changed"] as? Bool)
         }, mind: provider ?? .init(route: { [weak self] request in
             try await Self.think(self) { try await AppleMind.route(request) }
         }, answer: { [weak self] request, screen in
@@ -350,7 +394,7 @@ final class AppleAssistant: AssistantLink {
                 usedLocalDigits()
                 self?.times.add("local digit fallback", 0)
             }
-        })
+        }, progress: { [weak self] in self?.progress = $0 })
     }
 
     private func command(_ command: MuseCommand, _ seconds: Double) async throws -> MuseReply {

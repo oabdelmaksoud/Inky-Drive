@@ -78,7 +78,14 @@ import MuseLink
                 // Exercise the same transitions as note expiry and voice resumption.
                 update(.ready)
                 update(.sharing)
-                try? await Task.sleep(for: .seconds(7))
+                showProgress("Step 2 of 4")
+                try? await Task.sleep(for: .seconds(3))
+                if current?.content.state.progress == .step(2, 4),
+                   current?.content.state.feedbackNote == sample {
+                    StartTrace.note("island check progress retained reply")
+                }
+                update(.sharing)
+                try? await Task.sleep(for: .seconds(4))
                 setIssue(.screen)
                 try? await Task.sleep(for: .seconds(2))
                 setIssue(nil)
@@ -101,6 +108,8 @@ import MuseLink
     private var stateObserver: Task<Void, Never>?
     private var startRetry: Task<Void, Never>?
     private var pending: Task<Void, Never>?
+    private var progressTask: Task<Void, Never>?
+    private var lastProgressAt = -Double.infinity
 
     static func clearPreviousSessions() {
         for activity in Activity<SkydiveAttributes>.activities {
@@ -216,6 +225,7 @@ import MuseLink
     }
 
     private func detachDeadActivity() {
+        clearProgress()
         stateObserver?.cancel()
         stateObserver = nil
         current = nil
@@ -243,7 +253,41 @@ import MuseLink
         publish()
     }
 
+    // A short-lived status never replaces a reply or triggers an alert. Limit rapid
+    // label changes to a single update per second and discard a stale status.
+    func showProgress(_ text: String) {
+        guard sessionActive, state.sharingActive, state.feedbackNote?.kind != .help else { return }
+        let progress = SkydiveAttributes.Progress(text)
+        progressTask?.cancel()
+        let delay = max(0, lastProgressAt + 1 - ProcessInfo.processInfo.systemUptime)
+        progressTask = Task { [weak self] in
+            if delay > 0 {
+                do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+            }
+            guard !Task.isCancelled else { return }
+            if let self, self.state.progress != progress {
+                self.state.progress = progress
+                self.lastProgressAt = ProcessInfo.processInfo.systemUptime
+                self.publish()
+            }
+            do { try await Task.sleep(for: .seconds(8)) } catch { return }
+            guard !Task.isCancelled, let self else { return }
+            self.state.progress = nil
+            self.progressTask = nil
+            self.publish()
+        }
+    }
+
+    private func clearProgress() {
+        progressTask?.cancel()
+        progressTask = nil
+        state.progress = nil
+    }
+
     func update(_ phase: SkydiveAttributes.Phase) {
+        let previous = state
+        clearProgress()
+        defer { if state != previous { publish() } }
         guard phase != state.phase else { return }
         // In-app note expiry and voice readiness are independent of the last answer.
         if state.feedbackNote?.kind == .reply {
@@ -261,7 +305,6 @@ import MuseLink
         } else if wasAlert {
             dispatch.clearAlertState()
         }
-        publish()
     }
 
     func dismissPreview(_ preview: SessionNote) {
@@ -282,6 +325,7 @@ import MuseLink
     // Preempt any in-flight progress update so the reply alert hits
     // ActivityKit immediately with top relevance and no clobbering follow-up.
     func requestReply(_ note: SessionNote) -> Bool {
+        clearProgress()
         if !Self.isLive(current) {
             ensureActive()
         }
@@ -353,6 +397,7 @@ import MuseLink
     }
 
     func end(issue: ControlIssue? = nil) {
+        clearProgress()
         sessionActive = false
         startRetry?.cancel()
         startRetry = nil

@@ -501,7 +501,10 @@ import UIKit
             }
         case .label(let label, let index):
             labelRisk = safety.refusal(tapOn: label) != nil
-            let found = look.tapMatches(label)
+            let found = exactLabels ? InkyRoutine.exact(label, in: look.texts) : look.tapMatches(label)
+            if exactLabels && found.count != 1 {
+                throw MuseCommandError("the saved button is missing or ambiguous")
+            }
             guard found.indices.contains(index) else {
                 throw MuseCommandError(found.isEmpty ? "that text is not on the screen" : "only \(found.count) texts match")
             }
@@ -536,6 +539,12 @@ import UIKit
         } else {
             checked = try await review("\(verb) \(detail)\(position)", effect: sensitive || label == nil ? .protected : .navigation,
                                        at: point, in: look)
+        }
+        if exactLabels, case .label(let name, _) = target {
+            let matches = InkyRoutine.exact(name, in: checked.texts)
+            guard matches.count == 1, matches[0].box.contains(point) else {
+                throw MuseCommandError("the saved button changed before tapping")
+            }
         }
         if case .point = target, let grid = checked.grid,
            !taps.record(point: point, coordinates: checked.coordinates, grid: grid) {
@@ -771,7 +780,12 @@ import UIKit
         }
     }
 
+    // handle serializes all commands except the read-only health probe.
+    private var exactLabels = false
+
     private func run(_ plan: MusePlan, within seconds: Double) async throws -> MuseReply {
+        exactLabels = plan.exactLabels
+        defer { exactLabels = false }
         // Each concrete step asks separately after resolving its actual target.
         let before = try await grid()
         let deadline = ContinuousClock.now.advanced(by: .seconds(max(10, seconds - 25)))
@@ -821,6 +835,12 @@ import UIKit
             }
         }
         let payload = try await result(since: acted, before: before)
+        if exactLabels, case .see(let labels) = plan.steps.last {
+            let texts = (payload["texts"] as? [[String: Any]] ?? []).compactMap { item in
+                (item["text"] as? String).map { MuseText($0, .zero) }
+            }
+            proven = labels.contains { !InkyRoutine.exact($0, in: texts).isEmpty }
+        }
         return .ok(payload.merging(["outcome": proven ? "verified" : "not_verified", "steps_done": plan.steps.count]) { _, new in new })
     }
 
@@ -859,7 +879,11 @@ import UIKit
                 let readEnd = ContinuousClock.now.advanced(by: .seconds(5))
                 let look = try await look(before: apple ? min(end, readEnd) : readEnd)
                 if let label = labels.first(where: {
-                    forTap ? !look.tapMatches($0).isEmpty : !MuseText.matches($0, in: look.texts).isEmpty
+                    if exactLabels {
+                        let count = InkyRoutine.exact($0, in: look.texts).count
+                        return forTap ? count == 1 : count > 0
+                    }
+                    return forTap ? !look.tapMatches($0).isEmpty : !MuseText.matches($0, in: look.texts).isEmpty
                 }) { return (label, look) }
             } catch let error as MuseCommandError where apple && (error == .frameExpired || error == .frameTimeout) {
                 try Task.checkCancellation()

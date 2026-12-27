@@ -17,6 +17,8 @@ public struct MusePlan: Equatable, Sendable {
         case enter
     }
     public var steps: [Step]
+    /// Local saved routines must never fall back to partial label matching.
+    public internal(set) var exactLabels = false
     static let maxSteps = 16
 }
 

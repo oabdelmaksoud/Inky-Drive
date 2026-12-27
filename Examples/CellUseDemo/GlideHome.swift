@@ -50,6 +50,7 @@ struct GlideHome: View {
     @State private var vpnChoice = VPNChoice(.session)
     let model: ProbeModel
     @State private var account = GlideAccount()
+    @State private var tools = false
     @State private var live = GlideLive()
     @State private var sharingGuide = false
     @State private var guideAfterSettings = false
@@ -249,7 +250,7 @@ struct GlideHome: View {
 
     private func handleShortcut() {
         guard phase == .active, SkydiveLaunch.shared.consume() else { return }
-        guard cellularStep == nil, !live.active, reconnect == nil, !account.busy, !setup, !localTest,
+        guard !tools, cellularStep == nil, !live.active, reconnect == nil, !account.busy, !setup, !localTest,
               !share, !explainNotifications, !resumeAfterNotifications, !inbox.presented, page == nil else { return }
         account.restoreIfNeeded()
         guard !account.skydiveAccessDenied, !account.needsAccessDecision, !needsInitialCheck else { return }
@@ -283,6 +284,7 @@ struct GlideHome: View {
     }
 
     private func beginSharing(fromShortcut: Bool) {
+        guard !tools else { return }
         // Check access on the current network before starting phone or VPN setup.
         if !account.signedIn {
             // A shortcut may surface login but must never initiate authorization.
@@ -333,7 +335,7 @@ struct GlideHome: View {
             return
         }
         if cellularStep == .resume { OfflineLaunch.shared.finish(); return }
-        guard cellularStep == nil, !live.active, reconnect == nil, canStart, sawGuide, account.signedIn else {
+        guard !tools, cellularStep == nil, !live.active, reconnect == nil, canStart, sawGuide, account.signedIn else {
             if !live.active { problem = "Finish setting up ChatGPT first." }
             OfflineLaunch.shared.finish()
             return
@@ -497,7 +499,7 @@ struct GlideHome: View {
 
     private func startSession(checkNotifications: Bool = true, allowCellularShortcut: Bool = false,
                               manualCellular: Bool = false) {
-        guard cellularStep == nil, canStart else { return }
+        guard !tools, cellularStep == nil, canStart else { return }
         if manualCellular && (reconnect != nil || !canStartWithoutWiFi) { return }
         if !sawGuide {
             pendingCellularStart = manualCellular
@@ -682,12 +684,17 @@ struct GlideHome: View {
                         }
                     }
                     .overlay(alignment:.topTrailing) {
-                        Button { settings = true } label: {
-                            Image(systemName:"gearshape").font(.title3)
-                                .frame(width:44,height:44)
-                                .contentShape(Rectangle())
-                        }.accessibilityLabel("Settings")
-                        .padding(.top,14).disabled(account.busy || account.checkingAccess || reconnect != nil)
+                        HStack(spacing: 0) {
+                            if !live.active && reconnect == nil && cellularStep == nil && !resumeAfterNotifications && !pendingCellularStart {
+                                InkyToolsButton(model: model, presented: $tools).padding(.top, 14)
+                            }
+                            Button { settings = true } label: {
+                                Image(systemName:"gearshape").font(.title3)
+                                    .frame(width:44,height:44)
+                                    .contentShape(Rectangle())
+                            }.accessibilityLabel("Settings")
+                            .padding(.top,14).disabled(account.busy || account.checkingAccess || reconnect != nil)
+                        }
                     }
                 if !live.active {
                     AssistantSwitch(editingModels:.constant(false)).padding(.top,12)
