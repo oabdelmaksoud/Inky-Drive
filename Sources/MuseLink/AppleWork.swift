@@ -44,6 +44,7 @@ public struct AppleWork {
     static let breaks = [5.0, 10, 20, 30]
     static let done = "Done."
     static let uncertain = "I sent the action but couldn’t verify the screen. Check it before trying again."
+    static let clarify = "Please name the app and the action, or say which visible button to tap."
     static let unreadable = "Look at the switch on the screen. I can only read text, so I can’t tell whether it’s on."
     static let tired = "Apple’s AI needs a break after many requests. Try again in a minute. Simple ones like “Open Clock” still work."
     public static let protected = "I stopped because that action wasn’t approved in Inky."
@@ -141,6 +142,10 @@ public struct AppleWork {
             do { return .said(try await change(taps, page, [], tapLimit: digits.count, digits: digits)) }
             catch is Tired { return .said(Self.tired) }
         }
+        if mind.onDevice, AppleCheck.incompleteTap(request) {
+            note(.tapRejected)
+            return .said(Self.clarify)
+        }
         if let known = fact(request) { return .said(known) }
         // "Open Clock and tell me the time in Cairo", or the same in two sentences.
         for (command, question) in AppleCheck.commandThenQuestion(request) {
@@ -149,6 +154,9 @@ public struct AppleWork {
             return .said(outcome.worked ? known : known + " I couldn’t open that, though.")
         }
         if let search = SearchRequest.find(request) {
+            if mind.onDevice && !AppleCheck.namesApp(search.app, in: request, search: true) {
+                return .said(Self.clarify)
+            }
             do { return .said(try await look(search)) } catch is Tired { return .said(Self.tired) }
         }
         if let plan = AppleCheck.scrollPlan(request) {
@@ -170,6 +178,7 @@ public struct AppleWork {
             if outcome.worked { return .said(Self.done) }
             if isProtected(outcome) { return .said(Self.protected) }
             if plan.steps.count > 1 { return .said("I stopped before finishing the steps. Check the screen.") }
+            if mind.onDevice { return .said("I couldn’t confirm that action. Check the screen.") }
         }
         do {
             // A named app and an explicit tap need a target decision, not a navigation guess.
@@ -187,9 +196,19 @@ public struct AppleWork {
             }
             guard case .go(var app, var path, let want, var isGeneral) = try await patiently({ try await mind.route(request) }) else { return .ignored }
             // Where Inky knows the way itself, the model only says what is wanted there.
-            if let place = KnownPlaces.find(request) {
+            if let place = KnownPlaces.find(request), !mind.onDevice || AppleCheck.namesApp(place.app, in: request) {
                 (app, path, isGeneral) = (place.app, place.path, false)
                 note(.mapped)
+            }
+            if mind.onDevice {
+                if let app {
+                    guard AppleCheck.namesApp(app, in: request) else { return .said(Self.clarify) }
+                } else {
+                    // A fragment may describe an app or button, without asking to touch anything.
+                    guard path.isEmpty, want != .change || AppleCheck.directAction(request) else {
+                        return .said(Self.clarify)
+                    }
+                }
             }
             if app == nil, path.isEmpty, want == .see {
                 // The model pointed at the page that is already open. Nothing would happen, so it isn't called a success.
@@ -225,6 +244,7 @@ public struct AppleWork {
                     return .said("I opened \(app ?? "the page"), but couldn’t get to “\(missing)”.")
                 }
                 if let answer = try await patiently({ try await mind.answer(request, texts) }) { return .said(answer) }
+                if mind.onDevice, app == nil { return .said("I can’t see that on this screen.") }
                 // The answer may be further down, or the page had not filled yet.
                 let below = try await act(MusePlan(steps: [.scroll(.down)]))
                 let more = below.texts.isEmpty ? try await screen() : below.texts
@@ -233,7 +253,10 @@ public struct AppleWork {
                 return .said(app.map { "I opened \($0), but I can’t see the answer there." } ?? "I can’t see that on this screen.")
             case .change:
                 // A wrong way there isn't the end: the model looks at the screen and finds its own.
-                if missing != nil { note(.page) }
+                if let missing {
+                    note(.page)
+                    if mind.onDevice { return .said("I couldn’t confirm “\(missing)” on this page.") }
+                }
                 // With the app open, "Open Clock and start the stopwatch" is only its second half: the model would open Clock again.
                 let rest = app.flatMap { AppleCheck.afterOpening($0, in: request) } ?? request
                 // Preserve the steps already taken even when a later label disappeared.
@@ -251,12 +274,19 @@ public struct AppleWork {
         if let deepest = path.indices.last(where: { shows(path[$0], texts) }) { index = deepest }
         while index < path.count {
             let label = path[index]
+            if mind.onDevice {
+                let target = MuseText.fold(label)
+                func visible() -> Bool { texts.filter { MuseText.fold($0) == target }.count == 1 }
+                if !visible() { texts = try await screen() }
+                guard !target.isEmpty, visible() else { return (texts, label, taps) }
+            }
             let tap = MusePlan(steps: [.tap(labels: [label])], exactLabels: mind.onDevice)
             // The tap itself waits a few seconds for its text: an app that is still opening has not drawn it yet.
             var tapped = try await act(tap)
             if isProtected(tapped) { throw NotApproved() }
             if !tapped.worked {
                 texts = tapped.texts.isEmpty ? try await screen() : tapped.texts
+                if mind.onDevice { return (texts, label, taps) }
                 // Scrolling up brings back a tab bar that iOS has shrunk. Going back leaves a page deeper in the app.
                 for move in [MusePlan.Step.scroll(.up), .back, .scroll(.down)] {
                     let moved = try await act(MusePlan(steps: [move]))
@@ -410,6 +440,17 @@ public struct AppleWork {
                 if move == .finished, done.count > arrived || arrived > 0 { return "I \(done.map(words).joined(separator: ", ")). Check the screen." }
                 return done.count == arrived ? "The page is open, but I’m not sure what to tap." : "I got this far: I \(words(done[done.count - 1])). Check the screen."
             }
+            if mind.onDevice {
+                // Explicit launches and Home commands are parsed before model planning.
+                // A model cannot introduce another app switch during an active task.
+                switch step {
+                case .open, .home: return Self.clarify
+                case .back, .scroll:
+                    guard AppleCheck.requestsNavigation(step, in: request),
+                          !done.contains(step), !failed.contains(step) else { return Self.clarify }
+                default: break
+                }
+            }
             if tapLimit != nil {
                 guard case .tap(let labels) = step, labels.count == 1, texts.contains(labels[0]) else {
                     if mind.onDevice { note(.tapRejected) }
@@ -536,6 +577,49 @@ public struct AppleWork {
 
 /// What the model says is checked before it counts.
 enum AppleCheck {
+    /// Only a positive command can authorize a destination suggested by the model.
+    static func namesApp(_ app: String, in request: String, search: Bool = false) -> Bool {
+        let text = InkyRoutine.key(polite(request))
+        let name = NSRegularExpression.escapedPattern(for: InkyRoutine.key(app))
+        guard !name.isEmpty else { return false }
+        let lead = #"^(?:(?:please|can you|could you|would you|hey inky)[, ]+)*"#
+        let destination = #"(?:the )?"# + name + #"(?: app)?(?=$|[,;:.]|\s+(?:and|then|tap|press|click|show|set|start|tell|find|search|scroll|open|go)\b)"#
+        let command = lead + #"(?:open|launch|go to|take me to|show me|show|in) "# + destination
+        if text.range(of: command, options: .regularExpression) != nil { return true }
+        guard search else { return false }
+        let lookup = lead + #"(?:find|show|recommend|search|look)\b.*\b(?:in |on |from )?(?:the |my |apple )?"# + name + #"(?: app)?(?: for |$)"#
+        return text.range(of: lookup, options: .regularExpression) != nil
+    }
+
+    /// Counted repeats are handled by scrollPlan. A model proposal needs its
+    /// own positive instruction, not a label like “Background” or “Scroll bar”.
+    static func requestsNavigation(_ step: MusePlan.Step, in request: String) -> Bool {
+        let text = InkyRoutine.key(request)
+        guard text.range(of: #"\b(?:don['’]?t|do not|never|not|without|avoid|stop|cancel)\b"#,
+                         options: .regularExpression) == nil else { return false }
+        let phrase: String
+        switch step {
+        case .back: phrase = "go back"
+        case .scroll(let direction): phrase = "scroll " + direction.rawValue
+        default: return false
+        }
+        return tapParts(text).contains { clause in
+            clause.range(of: #"^(?:please |can you |could you |would you )?"# + phrase + #"(?: once)?$"#,
+                         options: .regularExpression) != nil
+        }
+    }
+
+    static func directAction(_ request: String) -> Bool {
+        InkyRoutine.key(request).range(of: #"^(?:(?:please|can you|could you|would you) )*(?:tap|press|click|type|enter|select|scroll|swipe|go back|turn|enable|disable|start|stop|set|change|write|send|delete|save)\s+\S"#, options: .regularExpression) != nil
+    }
+
+    static func incompleteTap(_ request: String) -> Bool {
+        let text = InkyRoutine.key(request)
+        if text.range(of: #"\b(?:tap|click|press)(?: the)?$"#, options: .regularExpression) != nil { return true }
+        return text.range(of: #"\b(?:tap|press|click)\b"#, options: .regularExpression) != nil
+            && text.range(of: #"\b(?:half|square root|double|twice|digit after|digit before|number after|number before)\b"#, options: .regularExpression) != nil
+    }
+
     /// Return the whole utterance, including unsupported tails, so validation
     /// can reject an incomplete sequence before its first action.
     static func currentArithmetic(_ request: String) -> String? {

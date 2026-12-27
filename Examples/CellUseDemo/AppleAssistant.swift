@@ -187,6 +187,20 @@ final class AppleAssistant: AssistantLink {
     }
     #endif
 
+    #if DEBUG
+    // Exercise the same local planner independently of speech segmentation.
+    // This can only be invoked by a visible button in the restricted test launch.
+    func checkOrderedTaps() {
+        guard Self.calculatorCheck, !cloud, handlers != nil, state == .connected,
+              onCommand != nil, !isWorking, hearing == nil else { return }
+        times.add("calculator example submitted", 0)
+        heard("In Calculator, tap half of fourteen then tap half of ten then tap double two.",
+              wav: Data(), duringSpeaker: false)
+    }
+
+    static let calculatorCheck = ProcessInfo.processInfo.arguments.contains("--inky-verify-calculator")
+    #endif
+
     private func heard(_ words: String?, wav: Data, duringSpeaker: Bool) {
         if duringSpeaker && words == nil { return }
         guard let words else {

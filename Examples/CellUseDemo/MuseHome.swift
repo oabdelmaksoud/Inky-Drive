@@ -430,6 +430,15 @@ struct MuseHome: View {
     private var sessionControls: some View {
         let layout = textSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 4)) : AnyLayout(HStackLayout(spacing: 0))
         return VStack(spacing: 8) {
+            #if DEBUG
+            if AppleAssistant.calculatorCheck, assistant == .apple, !allowsMuse, isListening,
+               let apple = live.apple, !apple.isWorking {
+                Button("Test Calculator") { apple.checkOrderedTaps() }
+                    .font(.headline).foregroundStyle(blue).frame(minHeight: 44)
+                Text("Calculator only · half of 14, half of 10, double 2")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            #endif
             if live.talk.phase == .off, !live.isPaused, !live.recoveringPhone {
                 Button { Task { await live.talk.start() } } label: { Label(isAutomatic ? "Talk" : "Talk to \(name)", systemImage: "mic").assistantControl() }
                     .accessibilityIdentifier("muse.talk")

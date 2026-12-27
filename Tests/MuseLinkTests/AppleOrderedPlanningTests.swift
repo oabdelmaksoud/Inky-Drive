@@ -99,21 +99,63 @@ import Testing
         #expect(steps == [.open(names: ["Calculator"])])
     }
 
-    @Test func failedNavigationHandsOffLatestObservation() async throws {
-        var seen = [[String]]()
-        let worker = AppleWork(screen: { ["stale"] }, act: { plan in
-            switch plan.steps[0] {
-            case .open: return .init(worked: true, problem: "", texts: ["List"])
-            case .tap: return .init(worked: false, problem: "", texts: ["Before navigation"])
-            case .scroll(.down): return .init(worked: true, problem: "", texts: ["Current page"])
-            default: return .init(worked: true, problem: "", texts: ["Interim page"])
+    @Test(arguments: ["Alarms", "Show my alarms", "Set this up", "Don’t open Clock",
+                      "I was talking about Clock", "Open Settings and show my alarms", "In Calculator, tap half",
+                      "Tap the digit after", "Half of fourteen", "Tap"])
+    func fragmentsCannotLaunchAnInferredApp(_ request: String) async throws {
+        let worker = AppleWork(screen: { ["Alarms"] }, act: { _ in
+            Issue.record("An unrequested app or gesture was dispatched")
+            return .init(worked: true, problem: "", texts: [])
+        }, mind: .init(onDevice: true, route: { _ in .go(app: "Clock", path: ["Alarms"], want: .change, isGeneral: false) },
+                       answer: { _, _ in nil }, tell: { _ in "" }, next: { _, _, _ in .act(.home) }), pause: { _ in })
+        _ = try await worker.run(request)
+    }
+
+    @Test(arguments: [MusePlan.Step.open(names: ["Clock"]), .home, .back, .scroll(.down)])
+    func modelCannotIntroduceUnrequestedNavigation(_ step: MusePlan.Step) async throws {
+        let worker = AppleWork(screen: { ["List"] }, act: { _ in
+            Issue.record("Model introduced an unrequested navigation step")
+            return .init(worked: true, problem: "", texts: [])
+        }, mind: .init(onDevice: true, route: { _ in .go(app: nil, path: [], want: .change, isGeneral: false) },
+                       answer: { _, _ in nil }, tell: { _ in "" }, next: { _, _, _ in .act(step) }), pause: { _ in })
+        _ = try await worker.run("Select the largest item")
+    }
+
+    @Test func navigationRequiresPositiveDirectionSpecificClauses() {
+        #expect(AppleCheck.requestsNavigation(.back, in: "Select General, then go back."))
+        #expect(AppleCheck.requestsNavigation(.scroll(.down), in: "Please scroll down once."))
+        #expect(!AppleCheck.requestsNavigation(.scroll(.up), in: "Scroll down"))
+        for request in ["Select background", "Select Back", "Select the scroll bar", "Don't go back",
+                        "Select General and don’t scroll up", "Do not tap General then go back",
+                        "Never scroll down", "Select the word scroll down"] {
+            for step in [MusePlan.Step.back, .scroll(.up), .scroll(.down)] {
+                #expect(!AppleCheck.requestsNavigation(step, in: request))
             }
+        }
+    }
+
+    @Test func failedNavigationStopsWithoutBlindGestures() async throws {
+        var steps = [MusePlan.Step]()
+        let worker = AppleWork(screen: { ["List"] }, act: { plan in
+            steps += plan.steps
+            return .init(worked: true, problem: "", texts: ["List"])
         }, mind: .init(onDevice: true, route: { _ in .go(app: "Clock", path: ["Missing"], want: .change, isGeneral: false) },
-                       answer: { _, _ in nil }, tell: { _ in "" }, next: { _, page, _ in
-            seen.append(page)
+                       answer: { _, _ in nil }, tell: { _ in "" }, next: { _, _, _ in
+            Issue.record("A missing page should not act elsewhere")
             return .impossible
         }), pause: { _ in })
-        _ = try await worker.run("Set this up")
-        #expect(seen == [["Current page"]])
+        _ = try await worker.run("Open Clock and set this up")
+        #expect(steps == [.open(names: ["Clock"])])
+    }
+
+    @Test func explicitSettingsStillOpens() async throws {
+        var steps = [MusePlan.Step]()
+        let worker = AppleWork(screen: { [] }, act: { plan in
+            steps += plan.steps
+            return .init(worked: true, problem: "", texts: ["General"])
+        }, mind: .init(onDevice: true, route: { _ in .ignore }, answer: { _, _ in nil },
+                       tell: { _ in "" }, next: { _, _, _ in .impossible }), pause: { _ in })
+        _ = try await worker.run("Open Settings")
+        #expect(steps == [.open(names: ["Settings"])])
     }
 }

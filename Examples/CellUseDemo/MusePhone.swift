@@ -104,6 +104,21 @@ import UIKit
         if command == .health { return health() }
         guard !isPaused else { return .fail(Self.paused) }
         guard running == nil else { return .fail("another action is in progress") }
+        #if DEBUG
+        if AppleAssistant.calculatorCheck {
+            switch command {
+            case .screen(image: false, upload: false): break
+            case .run(let plan) where plan.steps.count == 1:
+                switch plan.steps[0] {
+                case .open(let apps) where apps.map({ $0.lowercased() }) == ["calculator"]: break
+                case .tap(let labels) where plan.exactLabels && labels.count == 1 &&
+                    labels[0].count == 1 && "0123456789".contains(labels[0]): break
+                default: return .fail("Only Calculator digit checks are enabled.")
+                }
+            default: return .fail("Only Calculator digit checks are enabled.")
+            }
+        }
+        #endif
         inputSent = false
         sentAnything = false
         told = nil
@@ -523,6 +538,14 @@ import UIKit
         case .label(let label, let index):
             labelRisk = safety.refusal(tapOn: label) != nil
             let found = exactLabels ? look.exactButtons(label) : look.tapMatches(label)
+            #if DEBUG
+            if AppleAssistant.calculatorCheck {
+                guard AppleWork.visibleCalculatorKeypad(look.planningTexts.map(\.text)),
+                      found.count == 1, look.calculatorKeys.contains(found[0]) else {
+                    throw MuseCommandError("Calculator keypad could not be verified.")
+                }
+            }
+            #endif
             if exactLabels && found.count != 1 {
                 throw MuseCommandError("the saved button is missing or ambiguous")
             }
