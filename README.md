@@ -13,6 +13,12 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/oabdelmaksoud/Inky-Drive/raw/refs/heads/main/releases/Inky-0.30.0-173-unsigned.ipa"><strong>Download unsigned IPA · Build 173</strong></a> &nbsp; · &nbsp;
+  <a href="releases/SHA256SUMS">SHA-256 checksum</a>
+  <br><sub>Installation requires signing with an Apple Developer team that has Packet Tunnel access.</sub>
+</p>
+
+<p align="center">
   <a href="docs/screenshots/chatgpt-home.png"><img src="docs/screenshots/chatgpt-home.png" width="32%" alt="ChatGPT home with Start sharing and voice controls"></a>
   &nbsp;
   <a href="docs/screenshots/muse-home.png"><img src="docs/screenshots/muse-home.png" width="32%" alt="Muse home with Call and Quiet modes"></a>
