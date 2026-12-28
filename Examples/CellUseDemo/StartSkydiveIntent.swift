@@ -31,7 +31,7 @@ struct StartSkydiveIntent: AppIntent {
 
 struct InkyToolsIntent: AppIntent {
     static let title: LocalizedStringResource = "Open Inky tools"
-    static let description = IntentDescription("Open routines and local checks while Inky is idle.")
+    static let description = IntentDescription("Open connection diagnostics while Inky is idle.")
     static var supportedModes: IntentModes { .foreground(.immediate) }
     static var authenticationPolicy: IntentAuthenticationPolicy { .requiresLocalDeviceAuthentication }
 

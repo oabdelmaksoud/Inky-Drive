@@ -61,8 +61,22 @@ print("Picker cancellation, repeat selection, stop, timeouts, late events, readi
 SWIFT
 # Exercise the actual route and pause gates without requiring a device or opening the picker.
 live=Examples/CellUseDemo/MuseLive.swift
+sed -n '/^enum Assistant: /,/^}$/ { /var replies: AssistantReplies/!p; }' Examples/CellUseDemo/Assistant.swift >> "$tmp/main.swift"
 cat >> "$tmp/main.swift" <<'SWIFT'
-enum Assistant: CaseIterable { case muse, cloud, apple, chatGPT }
+precondition(Assistant.allCases.map(\.name) == ["ChatGPT", "Muse"])
+let suite = UUID().uuidString
+let defaults = UserDefaults(suiteName: suite)!
+defer { defaults.removePersistentDomain(forName: suite) }
+for saved in ["chatGPT", "muse", "apple", "cloud", "openClaw"] {
+    defaults.set(saved, forKey: Assistant.key)
+    defaults.set(true, forKey: "glide.sawSharingGuide")
+    Assistant.migrateSelection(in: defaults)
+    let retained = saved == "chatGPT" || saved == "muse"
+    precondition(defaults.string(forKey: Assistant.key) == (retained ? saved : "chatGPT"))
+    precondition(defaults.bool(forKey: "glide.sawSharingGuide") == retained)
+}
+print("Assistant selection migration and sharing consent checks passed")
+
 enum Phase: CaseIterable { case off, preparing, live }
 final class FrameSink {
     var observesSurface = false
@@ -100,7 +114,7 @@ cat >> "$tmp/main.swift" <<'SWIFT'
         }
     }
 }
-print("Muse, on-device and cloud frame selection, pause invalidation, recovery and resume passed")
+print("Muse frame selection, pause invalidation, recovery and resume passed")
 SWIFT
 xcrun swiftc Examples/CellUseDemo/SharingAttempt.swift "$tmp/main.swift" -o "$tmp/test"
 "$tmp/test"

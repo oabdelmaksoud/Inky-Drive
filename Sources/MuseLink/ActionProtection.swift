@@ -17,9 +17,14 @@ public enum ActionApprovalRoute: Sendable {
 
 public enum TransactionPermission {
     public static let chatGPTKey = "skymuse.autonomy.chatGPT.transactions"
+    public static let chatGPTExtremeKey = "skymuse.autonomy.chatGPT.extreme"
 
     public static func key(for approvalKey: String) -> String {
         approvalKey + ".transactions"
+    }
+
+    public static func extremeKey(for approvalKey: String) -> String {
+        approvalKey + ".extreme"
     }
 
     static let labels = Set([
@@ -37,6 +42,89 @@ public enum TransactionPermission {
     /// Include the margin around button text for detection, never as evidence for approval.
     public static func matches(at point: CGPoint, in labels: [MuseText]) -> Bool {
         labels.contains { $0.box.insetBy(dx: -0.035, dy: -0.018).contains(point) && matches($0.text) }
+    }
+
+    private static let sendNames = Set(["Send", "Send message", "إرسال", "ارسال", "أرسل", "ارسل", "送信", "送る"].map(MuseText.fold))
+
+    // Extreme extends the named actions. It does not authorize an arbitrary blank
+    // coordinate, generic confirmation, account erasure or authentication prompt.
+    private static let extendedLabels = Set([
+        "Submit", "Submit form", "Submit application", "Post", "Publish", "Share", "Reply", "Call",
+        "Checkout", "Check out", "Proceed to checkout", "Buy", "Buy now", "Purchase", "Place order",
+        "Place your order", "Pay", "Pay now", "Order now", "Reserve", "Book now", "Subscribe", "Unsubscribe",
+        "Delete", "Delete message", "Delete photo", "Delete file", "Delete item", "Delete note", "Delete event",
+        "Delete conversation", "Delete chat", "Move to trash", "Trash", "Remove", "Remove item", "Remove from cart",
+        "Allow", "Allow once", "Allow while using app", "Allow while using the app", "Don’t allow", "Don't allow",
+        "Allow full access", "Allow limited access", "Allow access", "Install", "Uninstall", "Get",
+        "شراء", "اشتري", "احذف", "حذف", "إزالة", "سماح", "السماح", "نشر", "مشاركة", "ادفع", "دفع",
+        "購入", "削除", "投稿", "共有", "許可", "支払"
+    ].map(MuseText.fold))
+
+    public static func permitsExtendedTap(at point: CGPoint, seen: [MuseText], named: [MuseText],
+                                          reading: ScreenReading?, coordinates: MuseCoordinates,
+                                          requested: String?, double: Bool, holding: Bool) -> Bool {
+        guard !double, !holding, let requested else { return false }
+        let label = MuseText.fold(requested)
+        let safety = MuseSafety()
+        guard extendedLabels.contains(label), safety.refusalForTyping(in: seen + named) == nil else { return false }
+        let targets = (seen + named).filter { MuseText.fold($0.text) == label }
+        guard targets.count == 1, let target = targets.first, target.box.contains(point),
+              !(seen + named).contains(where: { $0 != target && $0.box.contains(point) }),
+              safety.refusal(tapAt: point, in: seen.filter { $0 != target }) == nil,
+              safety.refusal(tapAt: point, onNamed: named.filter { $0 != target }) == nil else { return false }
+        // A readable button label is enough. Icon-only controls require an enabled
+        // iOS button from the complete reading that ScreenMerge aligned to this frame.
+        if seen.contains(target) { return true }
+        guard let reading, reading.end == .whole, !seen.contains(where: { $0.box.intersects(target.box) }) else { return false }
+        let buttons = reading.elements.filter { $0.isVisible && MuseText.fold($0.name) == label }
+        guard buttons.count == 1, let button = buttons.first, button.kind == .button,
+              button.isEnabled, let frame = button.frame else { return false }
+        return frame.contains(CGPoint(x: point.x * coordinates.width, y: point.y * coordinates.height))
+    }
+
+    /// A destructive edit or Return needs a focused field, not merely a page
+    /// containing some text. Never replace a draft or submit on a credential screen.
+    public static func permitsExtendedEdit(key: MuseKey? = nil, replacing: Bool = false,
+                                           texts: [MuseText], reading: ScreenReading?, alignment: ScreenMerge.Outcome) -> Bool {
+        let safety = MuseSafety()
+        guard !texts.isEmpty, safety.refusalForTyping(in: texts) == nil else { return false }
+        if key == .enter && texts.contains(where: { sendNames.contains(MuseText.fold($0.text)) }) { return false }
+        if let key, ![.space, .backspace, .undo, .enter].contains(key) { return false }
+        let fields = reading?.elements.filter { $0.isVisible && $0.kind == .field && $0.isFocused } ?? []
+        if !fields.isEmpty {
+            guard fields.count == 1, let field = fields.first, field.isEnabled,
+                  safety.refusalForTyping(in: [MuseText(field.name, .zero)]) == nil else { return false }
+        }
+        if !replacing && (key == nil || key == .space) { return true }
+        // Even a complete accessibility snapshot may belong to a different page.
+        // Use a mismatched reading only to reject a secret, never to prove focus.
+        guard case .added = alignment else { return false }
+        return reading?.end == .whole && fields.count == 1
+    }
+
+    /// A named icon alone cannot authorize a tap. Require a fresh, enabled button from
+    /// the same iOS reading as ScreenMerge, beside the exact text we just entered.
+    public static func permitsMessageIcon(at point: CGPoint, seen: [MuseText], named: [MuseText],
+                                          reading: ScreenReading?, coordinates: MuseCoordinates,
+                                          draft: String, requested: String?, double: Bool, holding: Bool) -> Bool {
+        guard !double, !holding, let reading, reading.end == .whole,
+              let requested, sendNames.contains(MuseText.fold(requested)),
+              !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        let buttons = named.filter { sendNames.contains(MuseText.fold($0.text)) }
+        guard buttons.count == 1, let button = buttons.first, button.box.contains(point),
+              MuseText.fold(button.text) == MuseText.fold(requested),
+              !seen.contains(where: { sendNames.contains(MuseText.fold($0.text)) || $0.box.intersects(button.box) }),
+              !named.contains(where: { $0 != button && $0.box.intersects(button.box) }) else { return false }
+        let elements = reading.elements.filter { $0.isVisible && sendNames.contains(MuseText.fold($0.name)) }
+        guard elements.count == 1, let element = elements.first, element.kind == .button, element.isEnabled,
+              element.name == button.text, let frame = element.frame,
+              frame.contains(CGPoint(x: point.x * coordinates.width, y: point.y * coordinates.height)) else { return false }
+        let safety = MuseSafety()
+        guard safety.refusalForTyping(in: seen + named) == nil,
+              safety.refusal(tapAt: point, in: seen) == nil,
+              safety.refusal(tapAt: point, onNamed: named.filter { $0 != button }) == nil else { return false }
+        let row = seen.filter { button.box.minY...button.box.maxY ~= $0.center.y }
+        return row.count == 1 && row.first?.text == draft
     }
 
     /// Require a single visible target. A command's wording or a nearby label alone cannot grant permission.

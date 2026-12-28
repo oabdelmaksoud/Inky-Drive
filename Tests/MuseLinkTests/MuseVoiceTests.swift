@@ -6,13 +6,15 @@ import Testing
     private final class Line {
         var sent = [Data](), log = [String](), time = Date(timeIntervalSince1970: 1000)
         var stalled = false
+        var replyStarts = 0
     }
     private let line = Line()
 
     private func call() -> MuseVoiceCall {
         let line = line
         return MuseVoiceCall(node: "n", now: { line.time }, handlers: MuseVoiceHandlers(
-            ready: { line.log.append("ready") }, sound: { line.log.append("sound \($0.count)") },
+            ready: { line.log.append("ready") }, beginsSound: { line.replyStarts += 1 },
+            sound: { line.log.append("sound \($0.count)") },
             said: { line.log.append("said \($0)") },
             interrupted: { line.log.append("interrupted") }, ended: { line.log.append("\($0)") }), send: { data in
                 line.sent.append(data)
@@ -64,6 +66,42 @@ import Testing
         call.speak(Data(count: MuseVoiceFormat.frameBytes * 40))
         #expect(line.sent.count == MuseVoiceCall.longestBacklog)
         line.stalled = false
+    }
+
+    @Test func audioChunksDoNotReopenASilencedReply() {
+        let call = call()
+        ready(call)
+        sound(call, "first", [0, 0])
+        #expect(line.replyStarts == 0)
+        sound(call, "first")
+        sound(call, "first")
+        #expect(line.replyStarts == 1)
+        sound(call, "next")
+        #expect(line.replyStarts == 2)
+    }
+
+    @Test func interruptingASilentLeadInDropsItsLateAudio() {
+        let call = call()
+        ready(call)
+        sound(call, "old", [0, 0])
+        hear(call, ["type": "input_audio_buffer.speech_started"])
+        sound(call, "old")
+        #expect(line.replyStarts == 0)
+        sound(call, "new")
+        #expect(line.replyStarts == 1)
+        #expect(line.log == ["ready", "interrupted", "sound 4"])
+    }
+
+    @Test func idlessAudioStartsAFreshReplyAfterDoneWithoutCreated() {
+        let call = call()
+        ready(call)
+        let packet = ["type": "response.audio.delta", "delta": Data([1, 2]).base64EncodedString()]
+        hear(call, packet)
+        hear(call, packet)
+        #expect(line.replyStarts == 1)
+        hear(call, ["type": "response.done"])
+        hear(call, packet)
+        #expect(line.replyStarts == 2)
     }
 
     @Test func speakingOverMuseSilencesTheOldReplyOnly() {
@@ -151,20 +189,30 @@ import Testing
         #expect(line.log == ["ready", "finished"])
     }
 
-    @Test func aCallHasLimits() {
+    @Test func unansweredCallsStillTimeOut() {
         let silent = call()
+        silent.begin()
         line.time += MuseVoiceCall.readyLimit
-        silent.checkLimits()
+        silent.checkStartupTimeout()
         #expect(silent.isOver)
+    }
+
+    @Test func readyCallLeavesIdleTimeoutToTheSharingSession() {
         let idle = call()
+        idle.begin()
         ready(idle)
-        line.time += MuseVoiceCall.idleLimit - 1
-        idle.checkLimits()
-        #expect(!idle.isOver)
-        sound(idle, "r", [0, 0])
-        line.time += 1
-        idle.checkLimits()
+        for elapsed in [121.0, 301.0, 1801.0, 3601.0] {
+            line.time = idle.started.addingTimeInterval(elapsed)
+            idle.checkStartupTimeout()
+            #expect(!idle.isOver)
+        }
+        idle.speak(Data(count: MuseVoiceFormat.frameBytes))
+        #expect(line.sent.count == 2)
+        sound(idle, "r")
+        #expect(line.log == ["ready", "sound 4"])
+        hear(idle, ["type": "conversation.item.added", "item": ["type": "session_control", "name": "stop"]])
         #expect(idle.isOver)
+        #expect(line.log == ["ready", "sound 4", "finished"])
     }
 
     @Test func hangingUpNamesTheCallAndItsTimes() throws {

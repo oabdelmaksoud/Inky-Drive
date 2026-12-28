@@ -1,54 +1,53 @@
-# Inky cloud and phone controls
+# ChatGPT and Muse in Inky
 
-## Choose how Automatic Mode handles requests
+Stop sharing before switching assistants. Select **ChatGPT** to use the saved ChatGPT sign-in, or select **Muse** to use your paired Muse in Call or Quiet mode. Both require a network connection. Check the [privacy guide](SECURITY.md) before sharing your screen.
 
-Stop the current session, tap the **wand** for Automatic Mode, then open **Settings → Complex requests**. Simple commands such as “Open Clock” run on the iPhone. For other requests, choose one option.
+When upgrading from a retired assistant, Inky selects ChatGPT and shows the sharing guide before the first new session. Existing ChatGPT and Muse selections stay in place.
 
-| Choice | What happens |
-| --- | --- |
-| **iPhone** | Apple Intelligence handles requests on the device. |
-| **Muse** | Your paired Muse can receive speech picked up by the microphone and the entire screen, including notifications. Muse may save the conversation in its inbox. |
-| **Cloud** | A provider you configure can receive transcribed requests, visible screen text including notifications, and completed steps. The provider and its model hosts can suggest phone actions. API charges may apply. |
+## Listening timeout
 
-Inky transcribes speech on the iPhone. The Cloud connection sends no microphone recordings or screenshots. **ChatGPT** remains a separate live session. Its sign-in is independent of the OpenAI API.
+Open **Settings → Listening timeout** in either assistant before starting a session. The setting applies to both ChatGPT and Muse. The default, **Never**, keeps screen and microphone sharing active through silence. Tap **Stop** when you finish. A lost connection or an interruption can still end a session.
 
-## Connect a cloud provider
+Choose **1, 2, 5, 10, 15, 30 or 60 minutes** to stop sharing automatically after inactivity. Actions, replies and resuming a session restart the timer. Muse Quiet also resets it when it submits a request. If you’re speaking when the timer expires, Inky allows up to 30 extra seconds.
 
-Claude API access is separate from your [Claude subscription sign-in](https://support.claude.com/en/articles/9876003-why-is-claude-api-usage-billed-separately-from-my-paid-claude-plan).
+## Send a message by voice
 
-1. Stop sharing, then tap **wand → Model**. Choose **Gemini**, **Claude**, **OpenAI API** or **OpenRouter**.
-2. For Gemini, sign in to [Google AI Studio](https://aistudio.google.com/apikey) on your iPhone. For Claude, sign in to [Claude Console](https://platform.claude.com/settings/keys). Create or copy an API key and paste it into the matching provider’s key field in Inky.
-3. Choose a chat model from the provider’s list or enter a **Custom model ID**. The model must follow JSON instructions. For OpenRouter, include the publisher and model separated by a slash.
-4. For Gemini and Claude, optionally tap **Check API access**. This sends the key to the provider to list models without sending a prompt or screen text. A successful check does not guarantee that the selected model can answer requests.
-5. Acknowledge screen-text sharing and tap **Save and use**. Inky keeps one key per provider in the device-only Keychain. Saving checks the input format locally.
-6. Choose an approval mode and optional spoken replies. Start sharing only when the screen is safe to share. The first live request may incur API charges. One task can use several calls.
-7. To stop using Cloud while keeping the saved key, switch to **iPhone** or **Muse**. To remove the key from Inky, stop sharing, select the provider in Settings and tap **Remove** for that key. To revoke the key everywhere, use your provider’s dashboard.
+Turn on **Allow sending, buying and deleting** for the selected assistant before sharing. This switch also affects other protected buttons. Name the app, recipient and message in your request. To prepare text without sending it, say “Draft” instead. Verify delivery in the conversation before repeating a request.
 
-### OpenRouter free models
+ChatGPT can still request confirmation. Muse checks its session permission and can use a Send icon when iOS supplies its label and the exact new draft is visible beside it. Guided still asks for approval, and Balanced may ask before typing. If the recipient or draft is uncertain, check the conversation yourself.
 
-Go to **wand → Model → OpenRouter** and choose **Auto · Free models only** or **Choose a specific free model**. Opening the list loads OpenRouter’s public catalog without sending your key or screen text. Paste an [OpenRouter key](https://openrouter.ai/settings/keys) or keep your saved key, review the sharing notice, and tap **Save and use OpenRouter**.
+## Extreme
 
-[Auto](https://openrouter.ai/openrouter/free) can choose a different free model for each call. A specific free selection keeps its exact model ID. Capacity and model availability vary. If the free route fails, Inky won’t switch to a paid model.
+Extreme starts off for each assistant. Enable Allow first, then Extreme. Turning Allow off clears Extreme. Stop sharing before changing either switch. Use Extreme only when you are comfortable with the assistant completing the requested action without a separate prompt. A purchase can cost money and a deletion may be permanent.
 
-Cloud replies share one local inbox across providers.
+- ChatGPT can act on explicit spoken requests to purchase, delete, submit forms or change app settings. It can also use Return, Tab, Escape, arrow keys, backward deletion, Select All and Undo. Long text still travels in portions of up to 4,096 UTF-8 bytes. OpenAI can decline actions or require confirmation.
+- Muse can type in Balanced mode, edit a verified focused field, submit a form and use additional recognized buttons, including checkout, deletion and permission choices. Plans can contain up to 32 steps instead of 16. Guided disables Extreme. Auto-approve all includes Allow and can authorize unlabeled taps independently of Extreme.
+
+Keep authentication and credentials under your control. Check the final screen before repeating a command. Both assistants depend on a network connection and active screen sharing.
+
+## Listening during playback
+
+While iOS reports audio from another app, ChatGPT and Muse keep listening and show replies as text. Inky cuts off spoken replies and silences reply alerts. When playback stops, the next reply follows your saved voice settings. An interrupted reply stays silent. Some players keep their audio session active briefly after you pause.
+
+For clear phone commands, Muse is asked to act first and skip spoken acknowledgments. It can still ask for clarification or required confirmation. The live service controls when it sends audio and commands.
+
+Both assistants mix with other apps and request speech-sensitive playback reduction. ChatGPT uses voice processing to reduce speaker echo and falls back to regular capture if the voice audio unit fails to start. Muse uses its voice-processing input. Other apps or iOS interruptions can still pause capture. Check the listening indicator if a command is missed.
 
 ## Control and interruption
 
-Stop sharing to change permissions. Build 144 shows **Allow sending, buying and deleting** on the main screen for the selected, configured provider. The shield opens Settings. The home control and the corresponding setting share one preference.
+Stop sharing to change permissions. Check **Allow sending, buying and deleting** separately for each assistant.
 
 - **ChatGPT** checks recognized button labels locally when this switch is off. OpenAI can still require confirmation when it is on.
-- **Muse and the wand** offer Guided, Balanced and Hands-free modes. Guided asks every time. Balanced allows navigation. Hands-free also allows routine edits. In Balanced or Hands-free, the switch allows clearly identified Send, Buy and Delete taps.
+- **Muse** offers Guided, Balanced and Hands-free modes. Guided asks every time. Balanced allows navigation. Hands-free also allows routine edits. In Balanced or Hands-free, the switch allows clearly identified Send, Buy and Delete taps.
 - **Auto-approve all** includes this permission and also covers other protected actions and unlabeled targets. Turn it off to change the narrower switch. Guided suspends the narrower choice until you select another mode.
 
-Each cloud provider has its own choice. Replacing or removing a key resets that provider’s automatic approvals. Local processing and local processing with Muse assistance have distinct permissions. Label recognition can miss icons, unfamiliar wording or controls. Use Guided for unfamiliar tasks.
+Label recognition can miss icons, unfamiliar wording or controls. Use Guided for unfamiliar tasks.
 
 Open Inky to review an action, approve it once, then switch back to the original screen if prompted. Review can expire in less than 30 seconds. A changed target can invalidate approval. With notifications off, check the app manually.
 
-In Automatic Mode, try “Stop, open Clock instead.” To hold a correction, say “Wait, open Clock” and then “Continue” within 20 seconds. Only a recognized single action can be held. Ambiguous corrections need a new command. During loudspeaker overlap only stopping is supported.
-
 Tap **Stop** when you finish. ChatGPT can pause outbound video until controls recover.
 
-If phone control drops during a Muse or Automatic Mode session, Inky pauses voice input and cancels the interrupted request and pending approvals. While screen sharing remains active, Inky can make up to two attempts in 20 seconds to reconnect to the same paired iPhone over the existing connection route. It resumes only after receiving a fresh screen image and confirming touch is ready. It never repeats the interrupted request. Check what happened on screen before asking again. If recovery fails, tap **Start sharing** to reconnect.
+If phone control drops during a Muse session, Inky pauses voice input and cancels the interrupted request and pending approvals. While screen sharing remains active, Inky can make up to two attempts in 20 seconds to reconnect to the same paired iPhone over the existing connection route. It resumes only after receiving a fresh screen image and confirming touch is ready. It never repeats the interrupted request. Check what happened on screen before asking again. If recovery fails, tap **Start sharing** to reconnect.
 
 ## Local verification
 

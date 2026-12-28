@@ -23,7 +23,22 @@ public final class MuseLink {
     public private(set) var pairingGeneration = 0
     /// Goes up when a pairing may belong to someone else than the one before it.
     public private(set) var accountChanges = 0
-    @ObservationIgnored public var onCommand: Handler?
+    @ObservationIgnored public var onCommand: Handler? {
+        didSet { commandGeneration &+= 1 }
+    }
+    @ObservationIgnored private var commandGeneration: UInt64 = 0
+
+    /// A command may wait in the queue. It cannot inherit a later phone binding.
+    func commandAtReceipt() -> Handler? {
+        guard let onCommand else { return nil }
+        let generation = commandGeneration
+        return { [weak self] command, seconds in
+            guard self?.commandGeneration == generation, !Task.isCancelled else {
+                return .fail("the session has ended")
+            }
+            return await onCommand(command, seconds)
+        }
+    }
 
     static let userAgent = "skymuse-ios/0.1.0"
     private let credentials: MuseCredentials
@@ -227,9 +242,7 @@ public final class MuseLink {
             let live = MuseSession(host: MuseServerHosts.noiseHost(current.noise_host), vm: choice.sessionId,
                                    token: choice.vm.vmAuthToken, node: current.node_id,
                                    registered: { [weak self] in self?.state = .connected },
-                                   handler: { [weak self] command, seconds in
-                await self?.onCommand?(command, seconds) ?? .fail("the session has ended")
-            })
+                                   handlerAtReceipt: { [weak self] in self?.commandAtReceipt() })
             session = live
             let outcome = await live.run()
             guard !Task.isCancelled else { return }

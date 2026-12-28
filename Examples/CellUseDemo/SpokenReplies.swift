@@ -125,8 +125,8 @@ import SwiftUI
         return outputs.isEmpty || !outputs.allSatisfy { [.headphones,.bluetoothHFP,.bluetoothLE].contains($0.portType) }
     }
 
-    func say(_ reply: String, onPlayback: @escaping @MainActor () -> Void, mute: @escaping @MainActor (Bool) -> Void) {
-        guard enabled, progress == nil, !failed, let session = lifecycle.session else { return }
+    func say(_ reply: String, mediaQuiet: MediaQuiet, onPlayback: @escaping @MainActor () -> Void, mute: @escaping @MainActor (Bool) -> Void) {
+        guard mediaQuiet.permitsSpeech, enabled, progress == nil, !failed, let session = lifecycle.session else { return }
         startOutput(session)
         guard engine?.isRunning == true, let player else { return }
         let now = ProcessInfo.processInfo.systemUptime
@@ -145,7 +145,8 @@ import SwiftUI
                     samples = try await voice.sound(for: ReplyPolicy.shortCue(language), language: language)
                 }
                 try Task.checkCancellation()
-                guard playbackID == id, lifecycle.accepts(session), self.player === player,
+                mediaQuiet.refresh()
+                guard mediaQuiet.permitsSpeech, playbackID == id, lifecycle.accepts(session), self.player === player,
                       ReplyPolicy.fitsPlayback(seconds: Double(samples.count) / ReplyVoice.sampleRate, suppressesMic: suppressesMic),
                       engine?.isRunning == true, !samples.isEmpty,
                       let buffer = AVAudioPCMBuffer(pcmFormat:Self.format,frameCapacity:AVAudioFrameCount(samples.count)) else { return }

@@ -49,6 +49,7 @@ private struct PresentedReply: Identifiable {
 struct GlideHome: View {
     @State private var vpnChoice = VPNChoice(.session)
     let model: ProbeModel
+    @Binding var arrivalFinished: Bool
     @State private var account = GlideAccount()
     @State private var tools = false
     @State private var live = GlideLive()
@@ -58,6 +59,7 @@ struct GlideHome: View {
     @AppStorage("glide.sawSharingGuide") private var sawGuide = false
     @AppStorage("glide.connectedOnce") private var returning = false
     @AppStorage(TransactionPermission.chatGPTKey) private var allowTransactions = false
+    @AppStorage(TransactionPermission.chatGPTExtremeKey) private var extreme = false
     @State private var reconnect: Task<Void,Never>?
     @State private var retainedWiFiRetry = false
     @State private var cellularStep: CellularStartup?
@@ -202,6 +204,8 @@ struct GlideHome: View {
         if showMissingTunnel { return GlideReconnectError.missingTunnelMessage }
         if resumingSetup { return recovery.guidance }
         if let issue = live.issue { return issue.hint }
+        if live.streaming, live.speech.enabled, live.mediaQuiet.active, live.note == nil, live.issue == nil,
+           !live.quietInput { return "Text replies while media plays." }
         if live.active { return live.quietInput || live.paused ? live.message : live.note?.text ?? live.message }
         if account.busy {
             if account.code.isEmpty { return "Finish signing in with OpenAI." }
@@ -535,25 +539,41 @@ struct GlideHome: View {
             let tap = ProcessInfo.processInfo.systemUptime
             do {
                 guard !Task.isCancelled else { return }
+                guard await AVAudioApplication.requestRecordPermission() else {
+                    problem = "Allow microphone access in Settings."
+                    return
+                }
+                guard !Task.isCancelled, !model.backgrounded, !live.active else { return }
                 let meter = Task { await account.usage() }
-                do {
-                    if try await !model.resumeCellularLink() {
-                        try await model.restorePhone(confirmSwitch: {
-                            let accepted = await vpnChoice.confirm()
-                            if !accepted && !Task.isCancelled { recovery = .vpn }
-                            return accepted
-                        })
+                var prep: GlideLive.PeerPrep?
+                var screen: LiveDisplayCapture?
+                var handedOff = false
+                defer {
+                    if !handedOff {
+                        screen?.close()
+                        prep?.cancel()
+                        meter.cancel()
                     }
                 }
-                catch { meter.cancel(); throw error }
+                _ = try await model.resumeCellularLink()
+                screen = try await ParallelStartup().prepare(model, confirmSwitch: {
+                    let accepted = await vpnChoice.confirm()
+                    if !accepted && !Task.isCancelled { recovery = .vpn }
+                    return accepted
+                }, onRouteReady: {
+                    prep = GlideLive.PeerPrep()
+                })
                 guard await readyForChatGPT(), !Task.isCancelled, phase == .active, !model.backgrounded,
-                      account.signedIn, !account.skydiveAccessDenied, !live.active else {
-                    meter.cancel()
+                      account.signedIn, !account.skydiveAccessDenied, !live.active, screen?.usable == true else {
                     if !model.closing && !live.active { await model.stop() }
                     return
                 }
                 if recovery == .verification, model.readyToStream { recovery = .none }
-                live.start(model,account,meter:meter,tappedAt:tap)
+                live.start(model,account,meter:meter,tappedAt:tap,prep:prep,preparedCapture:screen)
+                handedOff = live.active
+            } catch is ParallelStartup.PickerDismissed {
+                if !model.closing && !live.active { await model.stop() }
+                if !Task.isCancelled { problem = "Screen sharing didn’t start. Tap Start sharing to try again." }
             } catch {
                 guard !Task.isCancelled, !(error is CancellationError) else { return }
                 SkyPhoneAnalytics.gate(.blocked, reason:.restoreFailed)
@@ -697,7 +717,7 @@ struct GlideHome: View {
                         }
                     }
                 if !live.active {
-                    AssistantSwitch(editingModels:.constant(false)).padding(.top,12)
+                    AssistantSwitch().padding(.top,12)
                         .disabled(reconnect != nil || cellularStep != nil || account.busy || account.checkingAccess)
                 }
                 if !showsReply {
@@ -706,6 +726,7 @@ struct GlideHome: View {
                 let d = min(orbSize,geo.size.width*(showsReply ? 0.22 : 0.33),geo.size.height*(compact ? 0.15 : 0.25))
                 if showVPNWarning {
                     Image("LaunchBloom").resizable().frame(width:d * 0.8,height:d * 0.8)
+                        .onAppear { arrivalFinished = true }
                         .overlay(alignment:.bottomTrailing) {
                             Image(systemName:"network.slash").font(.title2.bold())
                                 .foregroundStyle(ink).padding(10)
@@ -740,7 +761,8 @@ struct GlideHome: View {
                                     .accessibilityHidden(true)
                             }
                         }
-                        .modifier(SkydiveArrival(size:d, viewport:geo.size, insets:geo.safeAreaInsets, skip:skipArrival))
+                        .modifier(SkydiveArrival(size:d, viewport:geo.size, insets:geo.safeAreaInsets,
+                                                 skip:skipArrival, finished:$arrivalFinished))
                         .zIndex(1)
                         .padding(.vertical,showsReply ? replySpacing : 0)
                 }
@@ -859,8 +881,8 @@ struct GlideHome: View {
                     }.buttonStyle(.plain).frame(maxWidth:380)
                     .disabled(account.checkingAccess || needsInitialCheck || (prioritizeVPNCheck && model.checkingVPN))
                     if account.signedIn && !account.busy && reconnect == nil && !account.skydiveAccessDenied {
-                        HomeTransactionControl(allowed: $allowTransactions,
-                            detail: "Labeled taps only. OpenAI may still ask.") { settings = true }
+                        HomeTransactionControl(allowed: $allowTransactions.clearingExtreme($extreme), extreme: $extreme,
+                            detail: "Includes message send icons. OpenAI may still ask.") { settings = true }
                             .disabled(account.checkingAccess || needsInitialCheck || cellularStep != nil)
                     }
                     if !live.speech.playing && account.signedIn && canStart && reconnect == nil && !showVPNWarning &&
@@ -1179,16 +1201,20 @@ struct GlideHome: View {
 struct ChatGPTProtection: View {
     let active: Bool
     @AppStorage(TransactionPermission.chatGPTKey) private var allowed = false
+    @AppStorage(TransactionPermission.chatGPTExtremeKey) private var extreme = false
 
     var body: some View {
         Section {
-            Toggle("Allow sending, buying and deleting", isOn: $allowed)
+            Toggle("Allow sending, buying and deleting", isOn: $allowed.clearingExtreme($extreme))
                 .disabled(active)
                 .accessibilityIdentifier("chatgpt.allowTransactions")
+            ExtremeToggle(extreme: $extreme, allowed: allowed)
+                .disabled(active)
+                .accessibilityIdentifier("chatgpt.extreme")
         } header: {
             Text("Protection")
         } footer: {
-            Text("When off, Inky blocks taps on recognized Send, Buy and Delete buttons. It can miss icons and unfamiliar labels. OpenAI may still require confirmation when on.")
+            Text("Allow enables spoken message requests and removes local checks on recognized sensitive buttons. Extreme also lets ChatGPT act on explicit requests to buy, delete, submit forms or change settings and use more keyboard controls. OpenAI can still ask for confirmation or decline. Button detection can miss icons and unfamiliar labels.")
             if active { Text("Stop sharing to change this setting.") }
         }
     }
@@ -1243,7 +1269,7 @@ private struct SkydiveSettings: View {
                             }
                             Section {
                                 Text("Press and hold the Action Button to open Inky. Unlock your iPhone if asked.")
-                                Text("Once set up, this starts sharing your screen and microphone with OpenAI. The shortcut asks for confirmation the first time.")
+                                Text("Inky asks for confirmation the first time you use the shortcut. Approve screen sharing in iOS each time you start a new session with OpenAI.")
                             }
                         }.navigationTitle("Action Button")
                     } label: {
@@ -1260,6 +1286,7 @@ private struct SkydiveSettings: View {
                         Text("Stop the session to use phone control, run device tests, or sign out.")
                     }
                 }
+                ListeningTimeoutSection(active: live.active)
                 Section {
                     Button(action:showGuide) {
                         settingLabel("How to share your screen", icon: "rectangle.on.rectangle", color: .blue, disclosure: true)

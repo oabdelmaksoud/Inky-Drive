@@ -3,10 +3,9 @@ import Combine
 import MuseLink
 import Network
 import NetworkExtension
-import Speech
 import SwiftUI
 
-/// Local observations only. Do not start a VPN, refresh tokens or download speech assets.
+/// Local observations only. Do not start a VPN or refresh tokens.
 struct InkyPreflight: View {
     let model: ProbeModel
     @Environment(\.scenePhase) private var phase
@@ -14,7 +13,6 @@ struct InkyPreflight: View {
     @AppStorage(PhoneSetupRecovery.key) private var recovery = PhoneSetupRecovery.none
     @State private var account = "Checking"
     @State private var voice = "Checking"
-    @State private var speech = ""
     @State private var path = "Checking"
     @State private var vpn = "Checking"
     @State private var heat = "Checking"
@@ -22,9 +20,8 @@ struct InkyPreflight: View {
 
     var body: some View {
         Section {
-            LabeledContent(assistant == .cloud ? CloudSettings.providerName : assistant == .apple ? "On this iPhone" : assistant.name, value: account)
+            LabeledContent(assistant.name, value: account)
             LabeledContent("Microphone", value: voice)
-            if !speech.isEmpty { LabeledContent("Local speech", value: speech) }
             LabeledContent("Phone pairing", value: pairing)
             if recovery != .none && !model.phoneReady { Text(recovery.guidance).font(.footnote) }
             LabeledContent("Inky VPN", value: vpn)
@@ -72,17 +69,12 @@ struct InkyPreflight: View {
                 account = session.skydiveAccessDenied == true ? "Check access again" : "Sign-in saved"
             } else { account = "Sign in on Home" }
         case .muse: account = MuseLink().paired ? "Pairing saved" : "Connect Muse on Home"
-        case .cloud: account = CloudSettings.ready ? "Configured" : "Choose a model and add a key"
-        case .apple: account = AppleAssistant.obstacle ?? "Model available"
         }
         switch AVAudioApplication.shared.recordPermission {
         case .granted: voice = "Allowed"
         case .denied: voice = "Enable in Settings → Apps → Inky"
         default: voice = "Allow when starting"
         }
-        // The wand uses SpeechTranscriber, not SFSpeechRecognizer authorization.
-        speech = assistant == .apple || assistant == .cloud
-            ? (SpeechTranscriber.isAvailable ? "Supported" : "Unavailable · try ChatGPT or Muse") : ""
         readVPN()
         readDevice()
     }

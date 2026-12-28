@@ -278,7 +278,44 @@ enum DeviceHubError { case developerImageUnavailable, developerImageIncompatible
             precondition(sink.events.last?["last_stage"] as? String == String(describing:gate))
             precondition(sink.events.last?["outcome"] as? String == "timeout")
         }
-        // Only an actively connecting, verified shared route earns extra time.
+        // An owned route must already have a verified session and no picture.
+        for mode in ["late", "stalled", "connecting", "unverified", "stale", "lost", "changed", "switched",
+                     "closed", "background", "rejected"] {
+            let own = ProbeModel()
+            own.discoveryActive = true
+            own.stall = true
+            let started = ContinuousClock.now
+            ContinuousClock.tick = {
+                let elapsed = started.duration(to: ContinuousClock.now)
+                if mode != "unverified" { own.verificationResult = (1, "succeeded") }
+                if mode != "connecting" { own.connecting = false; own.hasSession = true }
+                if mode == "stale" { own.latestFrame = Frame(); own.latestFrame?.metadata.receivedAt = .distantPast }
+                if elapsed == .seconds(12) {
+                    switch mode {
+                    case "lost": own.localConnection.status = .disconnected
+                    case "changed": own.localConnection.manualStartGeneration += 1
+                    case "switched": own.localConnection.usingExistingRoute = true
+                    case "closed": own.hasSession = false
+                    case "background": own.backgrounded = true
+                    case "rejected": own.lastFailure = .pairingRejected
+                    default: break
+                    }
+                }
+                if mode == "late", elapsed == .seconds(14) { own.latestFrame = Frame() }
+            }
+            do {
+                try await own.waitForPhone(target)
+                precondition(mode == "late" && own.readyToStream)
+            } catch DiscoveryIssue.verificationRejected {
+                precondition(mode == "rejected")
+            } catch GlideReconnectError.unavailable {
+                precondition(mode != "late" && mode != "rejected")
+            }
+            let seconds = ["late": 14, "stalled": 15, "connecting": 10, "unverified": 10, "stale": 10][mode] ?? 12
+            precondition(started.duration(to: ContinuousClock.now) == .seconds(seconds))
+            precondition(own.connects == 1 && own.restarts == 0 && own.localConnection.renewals == 0)
+        }
+        // A verified shared route also earns extra time while connecting.
         for mode in ["late", "stalled", "background", "unverified", "lostRoute", "failure", "peer", "rejected", "noFrame"] {
             let shared = ProbeModel()
             shared.discoveryActive = true

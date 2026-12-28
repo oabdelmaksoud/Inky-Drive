@@ -13,7 +13,7 @@ struct PhoneProbeApp: App {
             StartTrace.note("automatic cellular enabled")
         }
         #endif
-        CloudSettings.restoreAvailableProvider()
+        Assistant.migrateSelection()
         SessionActivity.clearPreviousSessions()
         ContinuedWork.shared.prepareConfiguration()
     }

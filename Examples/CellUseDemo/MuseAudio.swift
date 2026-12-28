@@ -51,7 +51,8 @@ final class MuseAudio {
         let input = engine.inputNode
         // Removes Muse's own voice from what the microphone hears. It changes the input format, so it comes first.
         try input.setVoiceProcessingEnabled(true)
-        input.voiceProcessingOtherAudioDuckingConfiguration = .init(enableAdvancedDucking: false, duckingLevel: .min)
+        // Reduce other apps' playback while someone is talking, then let it recover.
+        input.voiceProcessingOtherAudioDuckingConfiguration = .init(enableAdvancedDucking: true, duckingLevel: .max)
         let source = input.outputFormat(forBus: 0)
         guard source.sampleRate > 0, source.channelCount > 0,
               let wire = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: Double(MuseVoiceFormat.rate), channels: 1, interleaved: true),

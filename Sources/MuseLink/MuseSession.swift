@@ -51,7 +51,7 @@ final class MuseSession {
 
     private let host: String, vm: String, token: String, node: String
     private let registered: @MainActor () -> Void
-    private let handler: MuseLink.Handler
+    private let handlerAtReceipt: @MainActor () -> MuseLink.Handler?
     private let queue = MuseCommandQueue()
     private var socket: (any MuseSocket)?
     private var client: URLSession?
@@ -61,7 +61,7 @@ final class MuseSession {
     private var decoder = MuseControlDecoder()
     private var ping: Task<Void, Never>?
     private var lastSend: Task<Void, Error>?
-    private var voice: (call: MuseVoiceCall, stream: Int64)?
+    private(set) var voice: (call: MuseVoiceCall, stream: Int64)?
     private var conversation: MuseConversation?
     private var conversationLost: (@MainActor () -> Void)?
     /// The last hang-up on its way out. Closing waits for it.
@@ -70,13 +70,13 @@ final class MuseSession {
     private var uploads: [Int64: CheckedContinuation<Bool, Never>] = [:]
 
     init(host: String, vm: String, token: String, node: String,
-         registered: @escaping @MainActor () -> Void, handler: @escaping MuseLink.Handler) {
+         registered: @escaping @MainActor () -> Void, handlerAtReceipt: @escaping @MainActor () -> MuseLink.Handler?) {
         self.host = host
         self.vm = vm
         self.token = token
         self.node = node
         self.registered = registered
-        self.handler = handler
+        self.handlerAtReceipt = handlerAtReceipt
     }
 
     /// Nothing is done or heard after this. A call is still hung up in the background, because Muse keeps
@@ -257,6 +257,10 @@ final class MuseSession {
             Task { await done(.ok(["format": "markdown", "guide": MuseCatalog.guide])) }
             return
         }
+        guard let handler = handlerAtReceipt() else {
+            Task { await done(.fail("phone control is not ready")) }
+            return
+        }
         do {
             let command = try MuseCommand.parse(name, message["params"] as? [String: Any] ?? [:])
             // Health must answer even while an action is running.
@@ -277,7 +281,8 @@ final class MuseSession {
     func startVoice(_ handlers: MuseVoiceHandlers) -> Bool {
         guard isRegistered, voice == nil, let transport else { return false }
         var stream: Int64 = 0
-        let whole = MuseVoiceHandlers(ready: handlers.ready, sound: handlers.sound, said: handlers.said, interrupted: handlers.interrupted,
+        let whole = MuseVoiceHandlers(ready: handlers.ready, beginsSound: handlers.beginsSound,
+                                      sound: handlers.sound, said: handlers.said, interrupted: handlers.interrupted,
                                       ended: { [weak self] end in
             self?.hangUp(end)
             handlers.ended(end)

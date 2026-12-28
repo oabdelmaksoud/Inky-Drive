@@ -1,8 +1,8 @@
 # Inky on iPhone
 
-[Overview](../../README.md) · [Build guide](../BUILD.md) · [Provider settings](../cloud-and-control.md)
+[Overview](../../README.md) · [Build guide](../BUILD.md) · [Assistant settings](../cloud-and-control.md)
 
-These are captures from physical iPhone tests. The build numbers identify the interface shown. Build 144 also exposes the provider’s transaction switch on the home screen.
+These historical iPhone captures show earlier versions of Inky. The current assistant picker has ChatGPT and Muse. The build numbers identify the interface shown. Build 144 also exposes the provider’s transaction switch on the home screen.
 
 ## From setup to sharing
 

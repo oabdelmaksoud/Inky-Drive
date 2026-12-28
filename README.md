@@ -6,15 +6,13 @@
 <p align="center">iOS 27+ &nbsp; · &nbsp; Swift &amp; SwiftUI &nbsp; · &nbsp; Developer preview</p>
 <p align="center">
   <a href="docs/BUILD.md">Build for iPhone</a> &nbsp; · &nbsp;
-  <a href="docs/INKY-TOOLS.md">Routines and tools</a> &nbsp; · &nbsp;
+  <a href="docs/INKY-TOOLS.md">Inky tools</a> &nbsp; · &nbsp;
   <a href="docs/screenshots/README.md">Screenshots</a> &nbsp; · &nbsp;
-  <a href="docs/cloud-and-control.md">Providers</a> &nbsp; · &nbsp;
+  <a href="docs/cloud-and-control.md">Assistants</a> &nbsp; · &nbsp;
   <a href="docs/SECURITY.md">Privacy &amp; safety</a>
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/on-device.png" width="29%" alt="On this iPhone selected in the wand">
-  &nbsp;
   <img src="docs/screenshots/chatgpt.png" width="29%" alt="ChatGPT speaking an answer with pause and stop controls">
   &nbsp;
   <img src="docs/screenshots/muse.png" width="29%" alt="Muse ready to start a Quiet session">
@@ -31,16 +29,14 @@ The app runs on the iPhone after setup. A local VPN connects it to the phone’s
 | --- | --- | --- |
 | **ChatGPT** | A live conversation while moving between apps | Microphone and screen stream through a signed-in ChatGPT session |
 | **Muse** | Voice calls or Quiet mode with a paired Muse | Speech or messages and requested screen content |
-| **Wand · On this iPhone** | Local commands and on-device reasoning | Requests stay on the device when Muse assistance is off |
-| **Wand · Cloud** | Choosing a model from Claude, Gemini, OpenAI API or OpenRouter | Transcribed requests, visible screen text and completed steps |
 
-Use **Wand → Model** to change providers. Cloud connections use your own API key. OpenRouter includes a free-model filter. Availability and limits vary. [Compare provider settings and approval modes](docs/cloud-and-control.md).
+Stop sharing before switching between ChatGPT and Muse. [Compare their controls and permissions](docs/cloud-and-control.md).
 
 ## Try it on your phone
 
 1. **Build and sign** with Xcode 27, a physical iPhone running iOS 27 or later and a team with Packet Tunnel access. Follow the [build guide](docs/BUILD.md) to prepare dependencies and generate the Xcode project.
 2. **Pair the phone** in Developer Mode and approve the local VPN. Starting Inky’s VPN can disconnect another VPN.
-3. **Choose a provider.** Check its permissions before sharing. Build 144 puts **Allow sending, buying and deleting** below the main button, with a separate setting for each configured provider.
+3. **Choose an assistant.** Check its permissions before sharing. ChatGPT and Muse each have their own **Allow sending, buying and deleting** and **Extreme** switches. Extreme starts off and can permit actions with real consequences without another prompt.
 4. **Start sharing** and approve the iOS prompt. Try “Open Calculator, clear it and enter 836.” Check the result, then tap **Stop**.
 
 > [!IMPORTANT]

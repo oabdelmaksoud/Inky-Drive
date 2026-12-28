@@ -7,6 +7,7 @@ struct AppleScreenCheck {
 
     static func recognizes(_ words: String) -> Bool {
         let key = InkyRoutine.key(words)
+        if key.contains(#/^(?:please )?(?:in|open|launch) (?:the )?clock(?: app)?[ ,.;].*\btap .*\btab\b/#) { return true }
         return key.range(of: #"\b(?:check|verify|see)\b"#, options: .regularExpression) != nil &&
             key.range(of: #"\b(?:open|launch|tap|press|click|scroll|then)\b"#, options: .regularExpression) != nil
     }
@@ -29,6 +30,9 @@ struct AppleScreenCheck {
         let key = InkyRoutine.key(words)
             .replacingOccurrences(of: "display and brightness", with: "display & brightness")
             .replacingOccurrences(of: #"^please "#, with: "", options: .regularExpression)
+            .replacing(#/^in (?:the )?clock\b/#, with: "open clock")
+            .replacing(#/\b(tap|press|check|verify), +/#) { "\($0.1) " }
+            .replacing(#/\bworld clock,? tap,? then tap /#, with: "world clock tab then tap ")
         // Speech recognition may omit punctuation altogether.
         let parts = key.replacingOccurrences(
             of: #"\s*[,;.]\s*(?:and )?(?:then )?| (?:and )?then | and | (?=(?:tap|press|click|scroll|check|verify|see) )"#,
@@ -48,17 +52,29 @@ struct AppleScreenCheck {
                 continue
             }
             guard let clause = part.wholeMatch(of: #/(tap|press|click|check|verify|see) (.+)/#) else { return nil }
-            let label = String(clause.2)
+            var label = String(clause.2)
+            if app == "clock" {
+                label = label.replacing(#/^the /#, with: "").replacing(#/ tab$/#, with: "")
+                    .replacing(#/^stop watch$/#, with: "stopwatch")
+            }
             guard Self.safeName(label) else { return nil }
             switch clause.1 {
-            case "check", "verify", "see": plan.append(.see(labels: [label]))
+            case "check", "verify", "see":
+                // Only a read-only check on the Stopwatch can mean Lap.
+                if app == "clock", plan.last == .tap(labels: ["stopwatch"]), label == "lab" { label = "lap" }
+                plan.append(.see(labels: [label]))
             default:
                 guard Self.destinations[page]?.contains(label) == true else { return nil }
                 plan.append(.tap(labels: [label]))
-                page = label
+                if app != "clock" { page = label }
             }
         }
-        guard plan.count <= 8, case .see = plan.last else { return nil }
+        guard plan.count <= 8 else { return nil }
+        let tabsOnly = app == "clock" && key.hasSuffix(" tab") && plan.dropFirst().allSatisfy {
+            if case .tap = $0 { return true }
+            return false
+        }
+        if !tabsOnly { guard case .see = plan.last else { return nil } }
         self.steps = plan
     }
 

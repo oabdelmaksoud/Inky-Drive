@@ -33,12 +33,10 @@ final class MuseTalk {
             if !muted && !recoveringPhone { sharingTimeout.activity() }
             timing = SpeechTiming()
             speech.reset()
-            overlapsSpeaker = false
             audio.interrupt()
-            appleVoice?.interrupt()
             guard muted, link.dropUnsent() else { return }
             waitingSince = nil
-            note = link is AppleAssistant ? "Stopped because you paused. Check the screen." : "Your last request wasn’t sent, because you paused."
+            note = "Your last request wasn’t sent, because you paused."
         }
     }
     /// The newest answer in text during this session.
@@ -54,7 +52,6 @@ final class MuseTalk {
             reply = ""
             waitingSince = nil
             speech.reset()
-            overlapsSpeaker = false
             // The messages stay open in a call, so that an answer still on its way arrives.
             if style == .quiet {
                 hangUp()
@@ -65,12 +62,12 @@ final class MuseTalk {
         }
     }
 
-    @ObservationIgnored private let link: any AssistantLink
+    @ObservationIgnored private let link: MuseLink
     @ObservationIgnored private let assistant: Assistant
     @ObservationIgnored private let replies: AssistantReplies
     @ObservationIgnored private var name: String { assistant.name }
     @ObservationIgnored private let audio = MuseAudio()
-    let appleVoice: SpokenReplies?
+    let mediaQuiet = MediaQuiet()
     @ObservationIgnored private var calling = false
     /// Changes when a call is given up here, so that its last events are not taken for the next one's.
     @ObservationIgnored private var currentCall = UUID()
@@ -79,7 +76,6 @@ final class MuseTalk {
     @ObservationIgnored private var recoveringPhone = false
     @ObservationIgnored private var microphoneIsOpen = false
     @ObservationIgnored private var speech = MuseSpeech()
-    @ObservationIgnored private var overlapsSpeaker = false
     @ObservationIgnored private var waitingSince: Date? {
         didSet {
             isWaiting = waitingSince != nil
@@ -108,16 +104,12 @@ final class MuseTalk {
     @ObservationIgnored private var saved = Report()
     @ObservationIgnored private var lastSave: Date?
 
-    init(link: any AssistantLink, assistant: Assistant, times: MuseTimes) {
+    init(link: MuseLink, assistant: Assistant, times: MuseTimes) {
         self.link = link
         self.assistant = assistant
         self.times = times
         replies = assistant.replies
-        let speechKey = assistant == .cloud ? "skymuse.cloud.speakReplies" : "skymuse.apple.speakReplies"
-        appleVoice = link is AppleAssistant ? SpokenReplies(key: speechKey) : nil
-        // Apple sends messages even when the local voice reads them aloud.
-        style = assistant == .muse ? MuseStyle.current : .quiet
-        (link as? AppleAssistant)?.silenceReply = { [weak self] in self?.appleVoice?.interrupt() }
+        style = MuseStyle.current
     }
 
     /// Keep arbitrary failure messages out of the diagnostic report.
@@ -134,15 +126,14 @@ final class MuseTalk {
     /// Opens the microphone. The call itself starts once Muse is connected. Call it with the app in front.
     func start() async {
         guard phase == .off, !recoveringPhone else { return }
-        sharingTimeout.activity()
+        sharingTimeout = SharingTimeout()
         phase = .starting
         note = ""
         losses = 0
         reply = ""
         waitingSince = nil
         listeningSince = nil
-        speech = MuseSpeech(pausePolicy: assistant == .apple ? .onDevice : assistant == .cloud ? .clauses : .standard)
-        overlapsSpeaker = false
+        speech = MuseSpeech()
         prepareReport()
         asked = nil
         firstCommandPending = false
@@ -154,20 +145,26 @@ final class MuseTalk {
             phase = .off
             report.end = EndCause.microphoneDenied.rawValue
             save()
-            note = "To talk to \(name) here, allow the microphone for Inky in Settings." + (assistant == .muse ? " You can still ask in the Muse app." : "")
+            note = "To talk to \(name) here, allow the microphone for Inky in Settings. You can still ask in the Muse app."
             return
         }
         do {
             try audio.start(onSound: { [weak self] in self?.heard($0) }, onInterruption: { [weak self] in
                 self?.speech.reset()
-                self?.overlapsSpeaker = false
                 self?.timing = SpeechTiming()
-                self?.appleVoice?.interrupt()
             }, onFailure: { [weak self] in
                 self?.fail(.microphoneInterrupted, "Another app or a call took the microphone. Tap Talk to \(self?.name ?? "Muse") to continue.")
             })
             microphoneIsOpen = true
-            appleVoice?.begin()
+            mediaQuiet.start { [weak self] quiet in
+                guard let self else { return }
+                if quiet {
+                    report.mediaQuietStarts = (report.mediaQuietStarts ?? 0) + 1
+                    audio.interrupt()
+                } else {
+                    report.mediaQuietEnds = (report.mediaQuietEnds ?? 0) + 1
+                }
+            }
         } catch { fail(.microphoneStartup, "The microphone didn’t start. Tap Talk to \(name) to try again.") }
     }
 
@@ -178,12 +175,10 @@ final class MuseTalk {
         if phase != .off { phase = .starting }
         currentMessages = UUID()
         hangUp()
-        appleVoice?.interrupt()
         link.endMessages()
         messaging = false
         muted = true
         speech.reset()
-        overlapsSpeaker = false
         listeningSince = nil
         waitingSince = nil
         firstCommandPending = false
@@ -228,12 +223,12 @@ final class MuseTalk {
                 ignored: { [weak self] in
                     guard let self, currentMessages == id else { return }
                     report.ignored += 1
-                    waitingSince = link.isWorking ? Date() : nil
+                    waitingSince = nil
                     note = "\(name) took that as not meant for it."
                 },
                 failed: { [weak self] reason in
                     guard let self, currentMessages == id else { return }
-                    waitingSince = link.isWorking ? Date() : nil
+                    waitingSince = nil
                     asked = nil
                     note = reason
                     replies.notifyStatus(reason)
@@ -243,7 +238,6 @@ final class MuseTalk {
                     messaging = false
                     waitingSince = nil
                     speech.reset()
-                    overlapsSpeaker = false
                     // The microphone stays open: behind another app it could not be opened again.
                     if style == .quiet, phase == .on { phase = .starting }
                 }))
@@ -259,18 +253,10 @@ final class MuseTalk {
         if let asked { times.add("request until answer", since: asked) }
         asked = nil
         firstCommandPending = false
-        waitingSince = link.isWorking ? Date() : nil
+        waitingSince = nil
         note = ""
         reply = text
         if replies.receive(text, activity: muted ? nil : activity) { report.islandReplies += 1 }
-        guard phase == .on, !muted else { return }
-        appleVoice?.say(text, onPlayback: { [weak self] in self?.notePlayback() }, mute: { [weak self] suppressed in
-            // Do not pause the session or cancel queued requests to suppress speaker echo.
-            if suppressed {
-                self?.speech.reset()
-                self?.overlapsSpeaker = true
-            }
-        })
     }
 
     private func notePlayback() {
@@ -292,10 +278,17 @@ final class MuseTalk {
                 listeningSince = Date()
                 report.calls += 1
             },
+            beginsSound: { [weak self] in
+                guard let self, currentCall == id, phase == .on else { return }
+                mediaQuiet.beginReply()
+                if !mediaQuiet.permitsSpeech {
+                    report.quietReplies = (report.quietReplies ?? 0) + 1
+                }
+            },
             sound: { [weak self] pcm in
                 guard let self, currentCall == id, phase == .on else { return }
                 report.museSeconds += Double(pcm.count / 2) / Double(MuseVoiceFormat.rate)
-                guard !muted else { return }
+                guard !muted, mediaQuiet.permitsSpeech else { return }
                 audio.play(pcm) { notePlayback() }
             },
             said: { [weak self] text in
@@ -342,7 +335,11 @@ final class MuseTalk {
             microphoneIsOpen = false
             note = "The voice call ended. Phone control is still on."
             replies.notifyStatus("Muse stopped listening. Open Inky to talk again.")
-            Task { await audio.finish() }
+            let id = currentCall
+            Task {
+                await audio.finish()
+                if phase == .off, currentCall == id { mediaQuiet.stop() }
+            }
         case .refused(let reason): fail(.voiceRefused, reason)
         }
         save()
@@ -363,24 +360,7 @@ final class MuseTalk {
         }
         if style == .quiet {
             guard !muted else { return }
-            if let appleVoice {
-                timing.pcm(pcm, now: ProcessInfo.processInfo.systemUptime, playing: appleVoice.speakerMuted)
-                if appleVoice.speakerMuted { overlapsSpeaker = true }
-            }
-            let sentence = speech.feed(pcm)
-            if speech.isSpeaking, !overlapsSpeaker, appleVoice?.playing == true { appleVoice?.interrupt() }
-            if overlapsSpeaker {
-                if let sentence {
-                    (link as? AppleAssistant)?.transcribe(sentence, duringSpeaker: true)
-                }
-                // Never include the speaker tail or pre-roll in a new request.
-                if appleVoice?.speakerMuted != true, !speech.isSpeaking {
-                    speech.reset()
-                    overlapsSpeaker = false
-                }
-                return
-            }
-            guard let sentence else { return }
+            guard let sentence = speech.feed(pcm) else { return }
             note = ""
             reply = ""
             waitingSince = Date()
@@ -390,8 +370,7 @@ final class MuseTalk {
                 asked = .now
                 firstCommandPending = true
             }
-            // Local transcription may reject this audio. Only accepted work or a reply renews sharing.
-            if !(link is AppleAssistant) { sharingTimeout.activity() }
+            sharingTimeout.activity()
             link.say(sentence)
             return
         }
@@ -407,7 +386,7 @@ final class MuseTalk {
         guard !recoveringPhone else { return }
         if !muted { sharingTimeout.activity() }
         if phase == .on { report.commands += 1 }
-        if phase == .on, !muted, style == .call || (link is AppleAssistant && firstCommandPending),
+        if phase == .on, !muted, style == .call,
            let ms = timing.response(at: ProcessInfo.processInfo.systemUptime, playback: false) {
             report.speechToCommandMs.append(ms)
             if report.speechToCommandMs.count > 32 { report.speechToCommandMs.removeFirst() }
@@ -429,7 +408,7 @@ final class MuseTalk {
         phase = .off
         note = reason
         report.end = cause.rawValue
-        appleVoice?.finish()
+        mediaQuiet.stop()
         audio.stop()
         microphoneIsOpen = false
         hangUp()
@@ -461,7 +440,7 @@ final class MuseTalk {
         note = ""
         reply = ""
         waitingSince = nil
-        appleVoice?.finish()
+        mediaQuiet.stop()
         audio.stop()
         microphoneIsOpen = false
         replies.clearNotifications()
@@ -482,6 +461,7 @@ final class MuseTalk {
         var islandStarts = 0, islandReplies = 0
         var sharingLost = 0, phoneLost = 0, touchLost = 0
         var heardSound = false
+        var mediaQuietStarts: Int?, mediaQuietEnds: Int?, quietReplies: Int?
         var speechToPlaybackMs: [Int] = [], speechToCommandMs: [Int] = []
         var microphoneSeconds = 0.0, museSeconds = 0.0
         var end = "", sessionEnd = ""

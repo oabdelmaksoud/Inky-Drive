@@ -15,18 +15,16 @@ import UIKit
         let seen: [MuseText]
         /// Names iOS gave to things the picture shows no text for, such as icon buttons.
         let named: [MuseText]
+        let reading: ScreenReading?
+        let alignment: ScreenMerge.Outcome
         /// Verified keys from this frame, including keys missed by whole-screen OCR.
         let calculatorKeys: [MuseText]
         var texts: [MuseText] {
             let original = seen + named
             return original + calculatorKeys.filter { !original.contains($0) }
         }
-        var planningTexts: [MuseText] {
-            WandEvidence.planningLabels(texts, keys: calculatorKeys)
-        }
         func exactButtons(_ label: String) -> [MuseText] {
-            if label.count == 1, label.first?.isNumber == true,
-               let keys = MuseText.calculatorMatches(label, keys: calculatorKeys) {
+            if let keys = WandEvidence.exactCalculatorButtons(label, keys: calculatorKeys) {
                 return keys
             }
             return InkyRoutine.exact(label, in: texts)
@@ -42,7 +40,6 @@ import UIKit
     private var taps = RepeatedTapGuard()
     var autonomy = ActionAutonomy.balanced
     var approve: (@MainActor (String, Bool, ContinuousClock.Instant) async throws -> Void)?
-    var fenceInput: (@MainActor () -> Void)?
     /// The page the next action is meant for: what Muse was last told, or in a plan the page after the last step.
     private var page: MuseGrid?
     /// What this command read for its reply. It becomes `page` only once the reply goes out.
@@ -56,6 +53,7 @@ import UIKit
     var isPaused = false {
         didSet {
             guard isPaused, !oldValue else { return }
+            recentDraft = nil
             pauses += 1
             launcher.cancelLaunch()
             guard let running else { return }
@@ -68,35 +66,43 @@ import UIKit
     private static let paused = "the owner has paused Inky. Wait until they resume"
     private let model: ProbeModel
     private let device: DeviceSession
-    private let apple: Bool
-    private let onDevice: Bool
-    /// A launch hint only controls OCR resolution. Every target still requires evidence from this frame.
-    private var expectsKeypad = false
     private let autoApproveAll: Bool
     private let allowsTransactions: @MainActor () -> Bool
+    private let allowsExtreme: @MainActor () -> Bool
+    private var extreme: Bool { autonomy != .guided && (autoApproveAll || allowsTransactions()) && allowsExtreme() }
+    /// Input that needed Extreme must stop if it is revoked while waiting for a frame or clipboard.
+    private var needsExtreme = false
     private let sharing: () -> Bool
     private let upload: (Data, String) async -> Bool
     private let launcher = PairedLauncher()
     /// Set once any part of the current command has reached the phone. From then on Muse must not simply repeat it.
-    private var inputSent = false { didSet { if inputSent { sentAnything = true } } }
+    private var inputSent = false {
+        didSet {
+            if inputSent {
+                sentAnything = true
+                recentDraft = nil
+            }
+        }
+    }
     /// The same for the whole command, across the steps of a plan.
     private var sentAnything = false
     /// Text may be waiting to be sent. Stays set for the session: a draft survives going Home and coming back.
     private var hasTyped = false
+    /// Only the next input can use a draft. Never store its contents in reports or preferences.
+    private var recentDraft: (text: String, typed: Date, grid: MuseGrid)?
     private static let imagePath = "gadget-data/iphone-screen.jpg"
 
-    init(model: ProbeModel, device: DeviceSession, times: MuseTimes, apple: Bool, onDevice: Bool, autoApproveAll: Bool = false,
+    init(model: ProbeModel, device: DeviceSession, times: MuseTimes, autoApproveAll: Bool = false,
          allowsTransactions: @escaping @MainActor () -> Bool = { false },
+         allowsExtreme: @escaping @MainActor () -> Bool = { false },
          sharing: @escaping () -> Bool,
          upload: @escaping (Data, String) async -> Bool) {
         self.model = model
         self.times = times
         self.device = device
-        self.apple = apple
-        // Apple and cloud routes both use the Apple command adapter.
-        self.onDevice = onDevice
         self.autoApproveAll = autoApproveAll
         self.allowsTransactions = allowsTransactions
+        self.allowsExtreme = allowsExtreme
         self.sharing = sharing
         self.upload = upload
     }
@@ -109,34 +115,7 @@ import UIKit
         if command == .health { return health() }
         guard !isPaused else { return .fail(Self.paused) }
         guard running == nil else { return .fail("another action is in progress") }
-        #if DEBUG
-        if InkyTrial.current == .navigation {
-            switch command {
-            case .screen(image: false, upload: false): break
-            case .run(let plan) where plan.steps.count == 1 && plan.exactLabels:
-                switch plan.steps[0] {
-                case .open(let names) where names.map(InkyRoutine.key) == ["settings"] && times.steps["step open"] == nil: break
-                case .tap(let names) where names.map(InkyRoutine.key) == ["general"] && times.steps["step tap"] == nil: break
-                case .see(let names) where names.count == 1 && ["about", "software update"].contains(InkyRoutine.key(names[0])): break
-                default: return .fail("Only the Settings navigation check is enabled.")
-                }
-            default: return .fail("Only the Settings navigation check is enabled.")
-            }
-        }
-        if AppleAssistant.calculatorCheck {
-            switch command {
-            case .screen(image: false, upload: false): break
-            case .run(let plan) where plan.steps.count == 1:
-                switch plan.steps[0] {
-                case .open(let apps) where apps.map({ $0.lowercased() }) == ["calculator"]: break
-                case .tap(let labels) where plan.exactLabels && labels.count == 1 &&
-                    labels[0].count == 1 && "0123456789".contains(labels[0]): break
-                default: return .fail("Only Calculator digit checks are enabled.")
-                }
-            default: return .fail("Only Calculator digit checks are enabled.")
-            }
-        }
-        #endif
+        defer { needsExtreme = false }
         inputSent = false
         sentAnything = false
         told = nil
@@ -219,12 +198,12 @@ import UIKit
 
     private func grid() async throws -> MuseGrid? { MuseGrid(try await frame().0.image) }
 
-    private func look(before deadline: ContinuousClock.Instant = .now + .seconds(5), forReply: Bool = false) async throws -> Look {
+    private func look(before deadline: ContinuousClock.Instant = .now + .seconds(5)) async throws -> Look {
         let frame = try await frame(before: deadline).0
-        return try await look(at: frame, before: deadline, forReply: forReply)
+        return try await look(at: frame, before: deadline)
     }
 
-    private func look(at frame: RemoteDisplayFrame, before deadline: ContinuousClock.Instant, forReply: Bool) async throws -> Look {
+    private func look(at frame: RemoteDisplayFrame, before deadline: ContinuousClock.Instant) async throws -> Look {
         try Task.checkCancellation()
         guard ContinuousClock.now < deadline, let geometry = geometry(of: frame),
               let coordinates = MuseCoordinates(pixelWidth: frame.image.width, pixelHeight: frame.image.height,
@@ -235,42 +214,16 @@ import UIKit
         let asks = ContinuousClock.now >= elementsOffUntil
         let patience = min(Self.elementsPatience, ContinuousClock.now.duration(to: deadline))
         async let reading = asks && patience > .zero ? ScreenReader.read(within: patience) : nil
-        let compact = apple && forReply && !expectsKeypad
-        var seen = try await texts(of: frame, compact: compact)
+        let seen = try await texts(of: frame)
         let answer = await reading
         if asks {
             // A service that stays silent would add its whole patience to every look.
             elementMisses = answer == nil ? elementMisses + 1 : 0
             if elementMisses >= 2 { (elementMisses, elementsOffUntil) = (0, ContinuousClock.now.advanced(by: .seconds(30))) }
         }
-        func evidence(_ labels: [MuseText]) async -> ([MuseText], ScreenMerge.Outcome, [MuseText]) {
-            let (named, outcome) = ScreenMerge.additions(to: labels, from: answer, width: coordinates.width, height: coordinates.height)
-            let keys = (apple || autonomy == .handsFree || autoApproveAll) && !hasTyped
-                ? await MuseScreenReader.calculatorKeys(in: frame.image, seen: labels + named, verifyDigits: onDevice) : []
-            return (named, outcome, keys)
-        }
-        var (named, outcome, calculatorKeys) = await evidence(seen)
-        if onDevice && !hasTyped {
-            let digits = Set((0...9).map(String.init))
-            let labels = Set((seen + named).map(\.text))
-            let possibleKeypad = labels.intersection(digits).count >= 3 &&
-                !labels.isDisjoint(with: ["AC", "C", "%", "÷", "×", "±", "+/_", "+/-", "+/−"])
-            if expectsKeypad || possibleKeypad {
-                if compact, !digits.isSubset(of: calculatorKeys.map(\.text)),
-                   max(frame.image.width, frame.image.height) > 1440 {
-                    try Task.checkCancellation()
-                    guard ContinuousClock.now < deadline, self.geometry(of: frame) != nil else {
-                        throw MuseCommandError.frameExpired
-                    }
-                    times.add("full resolution keypad read", 0)
-                    seen = try await texts(of: frame, compact: false)
-                    (named, outcome, calculatorKeys) = await evidence(seen)
-                }
-                if calculatorKeys.isEmpty { times.add("missing keypad anchors", 0) }
-                else if digits.isSubset(of: calculatorKeys.map(\.text)) { times.add("complete keypad", 0) }
-                else { times.add("incomplete keypad", 0) }
-            }
-        }
+        let (named, outcome) = ScreenMerge.additions(to: seen, from: answer, width: coordinates.width, height: coordinates.height)
+        let calculatorKeys = (autonomy == .handsFree || autoApproveAll) && !hasTyped
+            ? await MuseScreenReader.calculatorKeys(in: frame.image, seen: seen + named) : []
         switch outcome {
         case .added(let count): times.add("elements: added", Double(count))
         case .disagreed: times.add("elements: didn’t match the picture", 0)
@@ -281,14 +234,14 @@ import UIKit
         guard ContinuousClock.now < deadline, self.geometry(of: frame) != nil else {
             throw MuseCommandError.frameExpired
         }
-        return Look(frame: frame, geometry: geometry, coordinates: coordinates, seen: seen, named: named,
-                    calculatorKeys: calculatorKeys, grid: grid)
+        return Look(frame: frame, geometry: geometry, coordinates: coordinates, seen: seen, named: named, reading: answer,
+                    alignment: outcome, calculatorKeys: calculatorKeys, grid: grid)
     }
 
-    private func texts(of frame: RemoteDisplayFrame, compact: Bool) async throws -> [MuseText] {
+    private func texts(of frame: RemoteDisplayFrame) async throws -> [MuseText] {
         let start = ContinuousClock.now
         defer { times.add("reading", since: start) }
-        do { return try await MuseScreenReader.texts(in: frame.image, compact: compact) }
+        do { return try await MuseScreenReader.texts(in: frame.image) }
         catch { throw MuseCommandError("the text on the screen could not be read, so nothing can be checked") }
     }
 
@@ -297,22 +250,17 @@ import UIKit
              "screen_sharing": sharing(), "touch": connected,
              "paused": isPaused, "skymuse_in_front": !outsideThisApp,
              "protected_actions_allowed": autoApproveAll,
+             "extreme_enabled": extreme,
+             "max_plan_steps": MusePlan.maxSteps(extreme: extreme),
+             "message_send_allowed": autoApproveAll || (autonomy != .guided && allowsTransactions()),
              "approval_mode": autoApproveAll ? "Auto-approve all" : autonomy.rawValue])
     }
 
-    private func calculatorDisplay(_ look: Look) async -> String? {
-        guard onDevice, !look.calculatorKeys.isEmpty else { return nil }
-        let value = await MuseScreenReader.calculatorDisplay(in: look.frame.image, seen: look.seen, keys: look.calculatorKeys)
-        guard !Task.isCancelled, geometry(of: look.frame) != nil else { return nil }
-        return value
-    }
-
     private func screen(image: Bool, upload shouldUpload: Bool) async throws -> MuseReply {
-        let look = try await look(forReply: true)
+        let look = try await look()
         told = look.grid
         var payload: [String: Any] = ["width": Int(look.coordinates.width), "height": Int(look.coordinates.height),
-                                      "texts": look.coordinates.json(apple ? look.planningTexts : look.texts)]
-        if let value = await calculatorDisplay(look) { payload["calculator_display"] = value }
+                                      "texts": look.coordinates.json(look.texts)]
         if image || shouldUpload, let jpeg = await MuseScreenReader.jpeg(of: look.frame.image,
                                                                               size: CGSize(width: look.coordinates.width, height: look.coordinates.height)) {
             if image {
@@ -332,25 +280,14 @@ import UIKit
     private func result(since acted: Date, before: MuseGrid?) async throws -> [String: Any] {
         let start = ContinuousClock.now
         do {
-            let deadline = min(start + .seconds(apple ? 2 : 0), lastInput) + .seconds(Self.replyTime)
+            let deadline = min(start, lastInput) + .seconds(Self.replyTime)
             let window = MuseSettling.ReplyWindow(start: start, replyDeadline: deadline)
-            var (settled, frame) = try await postActionFrame(since: acted, until: window.deadline, reply: window)
-            // A moving reply is useful to a person, but is not a safe starting
-            // point for another tap. Wait for a newer quiet frame once, without
-            // replaying input. Preserve time for OCR inside the action budget.
-            if apple && !settled && lastInput > .now + .seconds(5) {
-                times.add("waiting for settled evidence", 0)
-                let retryEnd = min(lastInput, ContinuousClock.now + .seconds(2))
-                (settled, frame) = try await postActionFrame(since: frame.metadata.receivedAt,
-                                                             until: retryEnd, reply: nil)
-                if settled { times.add("recovered settled evidence", 0) }
-            }
-            let look = try await look(at: frame, before: deadline, forReply: true)
+            let (settled, frame) = try await postActionFrame(since: acted, until: window.deadline, reply: window)
+            let look = try await look(at: frame, before: deadline)
             if settled { times.add("verified screen", since: start) }
             else { times.add("unsettled screen", since: start) }
             told = look.grid
-            var payload: [String: Any] = ["texts": look.coordinates.json(apple ? look.planningTexts : look.texts), "settled": settled]
-            if settled, let value = await calculatorDisplay(look) { payload["calculator_display"] = value }
+            var payload: [String: Any] = ["texts": look.coordinates.json(look.texts), "settled": settled]
             if let before, let now = look.grid { payload["screen_changed"] = now.change(from: before) > MuseGrid.still }
             return payload
         } catch let error as MuseCommandError {
@@ -371,7 +308,6 @@ import UIKit
 
     private func postActionFrame(since acted: Date, until deadline: ContinuousClock.Instant,
                                  reply: MuseSettling.ReplyWindow?) async throws -> (Bool, RemoteDisplayFrame) {
-        fenceInput?()
         let start = ContinuousClock.now
         defer { times.add("settling", since: start) }
         var check = MuseSettling(after: acted)
@@ -447,6 +383,7 @@ import UIKit
     }
 
     private func requireTime() throws {
+        guard !needsExtreme || extreme else { throw MuseCommandError("Extreme was turned off. Read the screen before continuing.") }
         guard ContinuousClock.now < lastInput else {
             throw MuseCommandError("this took too long, so it was stopped. Read the screen")
         }
@@ -459,7 +396,6 @@ import UIKit
         case .home:
             try await approveNavigation("Go to the Home Screen")
             try requireTime()
-            expectsKeypad = false
             inputSent = true
             try await device.command(.buttonTap(.home))
         case .open(let name): try await open([name])
@@ -527,7 +463,7 @@ import UIKit
         }
         try await Task.sleep(for: .milliseconds(650))
         let frame = try await frame(after: Date(), before: deadline).0
-        let fresh = try await look(at: frame, before: deadline, forReply: false)
+        let fresh = try await look(at: frame, before: deadline)
         guard outsideThisApp, original.geometry == fresh.geometry, let current = fresh.grid,
               snapshot.matches(ActionSnapshot(grid: current, point: point, texts: fresh.texts)) else {
             throw MuseCommandError("the approved screen or target changed. Nothing was sent. Read the screen again")
@@ -543,7 +479,7 @@ import UIKit
     }
 
     private func mayTouch(_ geometry: GlideScreenGeometry) -> Bool {
-        connected && outsideThisApp && self.geometry(of: model.latestFrame) == geometry
+        (!needsExtreme || extreme) && connected && outsideThisApp && self.geometry(of: model.latestFrame) == geometry
     }
 
     private func check(_ geometry: GlideScreenGeometry) throws {
@@ -559,6 +495,15 @@ import UIKit
               now.change(from: then) < MuseGrid.replaced,
               point.map({ now.change(from: then, around: $0.y) < MuseGrid.sameRow }) ?? true
         else { throw PhoneInputDelivery.Failure.contextChanged }
+    }
+
+    private func matchesDraft(in look: Look, at point: CGPoint, requested: String?, double: Bool, holding: Bool) -> Bool {
+        guard let draft = recentDraft, draft.typed.timeIntervalSinceNow > -45,
+              look.frame.metadata.receivedAt > draft.typed, let current = look.grid,
+              current.change(from: draft.grid) < MuseGrid.replaced else { return false }
+        return TransactionPermission.permitsMessageIcon(at: point, seen: look.seen, named: look.named,
+            reading: look.reading, coordinates: look.coordinates, draft: draft.text,
+            requested: requested, double: double, holding: holding)
     }
 
     /// `found` is the reading that has just found the text, so that it isn't read twice.
@@ -593,26 +538,9 @@ import UIKit
         case .label(let label, let index):
             labelRisk = safety.refusal(tapOn: label) != nil
             let found = exactLabels ? look.exactButtons(label) : look.tapMatches(label)
-            #if DEBUG
-            if InkyTrial.current == .navigation {
-                let page = look.texts.map { InkyRoutine.key($0.text) }
-                guard page.contains("settings"), page.contains("general"), found.count == 1,
-                      !page.contains("about") else {
-                    throw MuseCommandError("Settings root could not be verified.")
-                }
+            if calculatorOnly, WandEvidence.exactCalculatorButtons(label, keys: look.calculatorKeys)?.count != 1 {
+                throw MuseCommandError("Calculator key no longer verified.")
             }
-            if AppleAssistant.calculatorCheck {
-                guard AppleWork.visibleCalculatorKeypad(look.planningTexts.map(\.text)),
-                      found.count == 1, look.calculatorKeys.contains(found[0]) else {
-                    throw MuseCommandError("Calculator keypad could not be verified.")
-                }
-                if ProcessInfo.processInfo.arguments.contains("--inky-ordered-trial"),
-                   times.steps["step tap"] == nil, await calculatorDisplay(look) != "0" {
-                    times.add("trial baseline unavailable", 0)
-                    throw MuseCommandError("The test requires a verified zero display.")
-                }
-            }
-            #endif
             if exactLabels && found.count != 1 {
                 throw MuseCommandError("the saved button is missing or ambiguous")
             }
@@ -641,9 +569,17 @@ import UIKit
         let detail = label.map { "“\($0)” at " } ?? "an unlabeled spot at "
         let requested: String? = if case .label(let text, _) = target { text } else { nil }
         let checked: Look
-        if !autoApproveAll, autonomy != .guided, sensitive, allowsTransactions(),
+        if !autoApproveAll, extreme, sensitive,
+           TransactionPermission.permitsExtendedTap(at: point, seen: look.seen, named: look.named, reading: look.reading,
+               coordinates: look.coordinates, requested: requested, double: double, holding: hold != nil) {
+            needsExtreme = true
+            try requireSamePage(as: look, at: point)
+            times.add("extreme tap approved", 0)
+            checked = look
+        } else if !autoApproveAll, autonomy != .guided, sensitive, allowsTransactions(),
            TransactionPermission.permitsTap(at: point, seen: look.seen, named: look.named,
-                                            requested: requested, double: double, holding: hold != nil) {
+                                            requested: requested, double: double, holding: hold != nil)
+            || matchesDraft(in: look, at: point, requested: requested, double: double, holding: hold != nil) {
             try requireSamePage(as: look, at: point)
             times.add("transaction auto approved", 0)
             checked = look
@@ -653,6 +589,9 @@ import UIKit
         }
         if exactLabels, case .label(let name, _) = target {
             let matches = checked.exactButtons(name)
+            if calculatorOnly, WandEvidence.exactCalculatorButtons(name, keys: checked.calculatorKeys)?.count != 1 {
+                throw MuseCommandError("Calculator keypad changed before input.")
+            }
             guard matches.count == 1, matches[0].box.contains(point) else {
                 throw MuseCommandError("the saved button changed before tapping")
             }
@@ -711,37 +650,9 @@ import UIKit
         try await deliver(.swipe(fromX: start.x, fromY: start.y, toX: end.x, toY: end.y, duration: 0.3), checked.geometry)
     }
 
-    /// A retry needs a newly arrived picture so OCR has the full freshness window.
-    private func retryTypingRead() async throws -> Look {
-        let start = ContinuousClock.now
-        let deadline = min(lastInput, start + .seconds(8))
-        defer { times.add("typing screen retry", since: start) }
-        for attempt in 0..<2 {
-            try Task.checkCancellation()
-            try requireTime()
-            let reading = ContinuousClock.now
-            do {
-                let next = try await frame(after: Date(), before: deadline).0
-                let fresh = try await look(at: next, before: deadline, forReply: false)
-                guard let page, let seen = fresh.grid, let current = model.latestFrame.flatMap({ MuseGrid($0.image) }),
-                      seen.change(from: page) < MuseGrid.still, current.change(from: page) < MuseGrid.still else {
-                    times.add("typing retry grid mismatch", since: reading)
-                    throw PhoneInputDelivery.Failure.contextChanged
-                }
-                return fresh
-            } catch let error as MuseCommandError where error == .frameExpired {
-                times.add("typing retry OCR expired", since: reading)
-                guard attempt == 0, ContinuousClock.now < deadline else { throw error }
-            } catch let error as MuseCommandError where error == .frameTimeout {
-                times.add("typing retry frame timeout", since: reading)
-                throw error
-            }
-        }
-        throw MuseCommandError.frameExpired
-    }
-
     private func type(_ text: String, into target: MuseTarget?, clear: Bool) async throws {
         try requireOutside()
+        recentDraft = nil
         if let target {
             try await tap(target, double: false, hold: nil)
             // A password prompt may still be on its way, so this one is given its time.
@@ -749,17 +660,13 @@ import UIKit
                 throw MuseCommandError("the screen was still moving after the tap, so no text was entered")
             }
         }
-        let look: Look
-        do {
-            look = try await self.look()
-        } catch let error as MuseCommandError where error == .frameExpired && apple && !inputSent {
-            look = try await retryTypingRead()
-        }
+        let look = try await look()
         // The text of the picture only: an icon that iOS names "Pin" is no password prompt.
         let secret = safety.refusalForTyping(in: look.seen) != nil
         let verb = clear ? "Replace the field with" : "Type"
         let detail = secret ? "\(text.count) characters in a potentially sensitive field" : "“\(text)”"
-        let checked = try await review("\(verb) \(detail)", effect: secret || clear ? .protected : .edit, in: look)
+        let checked = try await reviewEdit("\(verb) \(detail)", effect: secret || clear ? .protected : .edit,
+                                           replacing: clear, in: look)
         guard secret || safety.refusalForTyping(in: checked.seen) == nil else {
             throw MuseCommandError("the field now asks for a secret. Nothing was typed")
         }
@@ -768,13 +675,30 @@ import UIKit
             try await send(.delete, [], checked.geometry)
         }
         hasTyped = true
-        guard LiveText.needsPaste(text) else {
+        if LiveText.needsPaste(text) {
+            try await PairedLauncher.withStagedText(text) {
+                try await send(.character("v"), [.command], checked.geometry)
+            }
+        } else {
             try await deliver(.typeText(text), checked.geometry)
-            return
         }
-        try await PairedLauncher.withStagedText(text) {
-            try await send(.character("v"), [.command], checked.geometry)
+        if !secret, !isPaused, !Task.isCancelled, !autoApproveAll, autonomy != .guided, allowsTransactions(),
+           let grid = checked.grid {
+            recentDraft = (text, Date(), grid)
         }
+    }
+
+    private func reviewEdit(_ description: String, effect: ActionAutonomy.Effect, key: MuseKey? = nil,
+                            replacing: Bool = false, in look: Look) async throws -> Look {
+        guard !autoApproveAll, extreme, autonomy.asks(effect),
+              TransactionPermission.permitsExtendedEdit(key: key, replacing: replacing, texts: look.texts,
+                                                          reading: look.reading, alignment: look.alignment) else {
+            return try await review(description, effect: effect, in: look)
+        }
+        needsExtreme = true
+        try requireSamePage(as: look)
+        times.add("extreme edit approved", 0)
+        return look
     }
 
     private func press(_ key: MuseKey) async throws {
@@ -785,7 +709,7 @@ import UIKit
         default: .navigation
         }
         let name = key == .enter ? "Press Return, which may send or submit" : "Press " + key.rawValue
-        let checked = try await review(name, effect: effect, in: try await look())
+        let checked = try await reviewEdit(name, effect: effect, key: key, in: try await look())
         let input: (DeviceKey, KeyModifiers) = switch key {
         case .enter: (.return, [])
         case .backspace: (.delete, [])
@@ -848,24 +772,21 @@ import UIKit
             if path == .appNotMatched { continue }
             if opened || (path.needsVerification && launcher.submitted) {
                 let calculator = name.lowercased() == "calculator"
-                expectsKeypad = onDevice && calculator
                 inputSent = true
                 _ = try await waitUntilReady()
                 try Task.checkCancellation()
                 if opened { return }
-                let settings = apple && name.lowercased() == "settings"
-                if (calculator || settings) && (path == .launchExpired || path == .launchTimeout) {
+                if calculator && (path == .launchExpired || path == .launchTimeout) {
                     let deadline = min(lastInput, ContinuousClock.now + .seconds(3))
                     var after = Date()
                     while connected, ContinuousClock.now < deadline {
                         let picture = try await frame(after: after, before: deadline).0
                         after = picture.metadata.receivedAt
-                        let labels = try await texts(of: picture, compact: false)
+                        let labels = try await texts(of: picture)
                         try Task.checkCancellation()
                         if connected, outsideThisApp, geometry(of: picture) != nil, ContinuousClock.now < deadline,
-                           calculator ? AppleWork.visibleCalculatorKeypad(labels.map(\.text)) : WandEvidence.confirmsSettings(labels.map(\.text)) {
-                            if calculator { times.add("launch verified by keypad", since: start) }
-                            else { times.add("launch verified by page", since: start) }
+                           AppleWork.visibleCalculatorKeypad(labels.map(\.text)) {
+                            times.add("launch verified by keypad", since: start)
                             return
                         }
                     }
@@ -897,10 +818,15 @@ import UIKit
 
     // handle serializes all commands except the read-only health probe.
     private var exactLabels = false
+    private var calculatorOnly = false
 
     private func run(_ plan: MusePlan, within seconds: Double) async throws -> MuseReply {
+        let limit = MusePlan.maxSteps(extreme: extreme)
+        guard plan.steps.count <= limit else { throw MuseCommandError("this session allows up to \(limit) steps per plan") }
+        needsExtreme = plan.steps.count > MusePlan.maxSteps(extreme: false)
         exactLabels = plan.exactLabels
-        defer { exactLabels = false }
+        calculatorOnly = plan.calculatorOnly
+        defer { exactLabels = false; calculatorOnly = false }
         // Each concrete step asks separately after resolving its actual target.
         let before = try await grid()
         let deadline = ContinuousClock.now.advanced(by: .seconds(max(10, seconds - 25)))
@@ -911,6 +837,7 @@ import UIKit
             let stepStart = ContinuousClock.now
             let name = Self.stage(step)
             do {
+                try requireTime()
                 guard ContinuousClock.now < deadline else { throw MuseCommandError("the plan took too long") }
                 proven = false
                 let performed = try await perform(step, before: deadline)
@@ -923,7 +850,7 @@ import UIKit
                     if index == plan.steps.count - 1 { continue }
                     let settling = ContinuousClock.now
                     do {
-                        let limit = min(deadline, settling + .seconds(apple ? 8.0 : 2.5))
+                        let limit = min(deadline, settling + .seconds(2.5))
                         let (stable, frame) = try await postActionFrame(since: done, until: limit, reply: nil)
                         guard stable, geometry(of: frame) != nil else {
                             throw MuseCommandError("the screen was still moving, so the plan stopped before the next step")
@@ -990,22 +917,14 @@ import UIKit
     private func waitFor(_ labels: [String], before deadline: ContinuousClock.Instant, forTap: Bool = false) async throws -> (String, Look) {
         let end = min(deadline, ContinuousClock.now.advanced(by: .seconds(6)))
         repeat {
-            do {
-                let readEnd = ContinuousClock.now.advanced(by: .seconds(5))
-                let look = try await look(before: apple ? min(end, readEnd) : readEnd)
-                if let label = labels.first(where: {
-                    if exactLabels {
-                        if forTap { return look.exactButtons($0).count == 1 }
-                        return !InkyRoutine.exact($0, in: look.texts).isEmpty
-                    }
-                    return forTap ? !look.tapMatches($0).isEmpty : !MuseText.matches($0, in: look.texts).isEmpty
-                }) { return (label, look) }
-            } catch let error as MuseCommandError where apple && (error == .frameExpired || error == .frameTimeout) {
-                try Task.checkCancellation()
-                guard ContinuousClock.now < end else { throw error }
-                // No tap has been sent. Read the label again within the original window.
-                continue
-            }
+            let look = try await look()
+            if let label = labels.first(where: {
+                if exactLabels {
+                    if forTap { return look.exactButtons($0).count == 1 }
+                    return !InkyRoutine.exact($0, in: look.texts).isEmpty
+                }
+                return forTap ? !look.tapMatches($0).isEmpty : !MuseText.matches($0, in: look.texts).isEmpty
+            }) { return (label, look) }
             try await Task.sleep(until: min(end, .now + .milliseconds(150)), clock: .continuous)
         } while ContinuousClock.now < end
         throw MuseCommandError("“\(labels.joined(separator: " | "))” did not appear")

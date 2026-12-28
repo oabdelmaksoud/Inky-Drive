@@ -1,7 +1,7 @@
 import Foundation
 
 public enum MuseVoiceEnd: Equatable, Sendable {
-    /// Muse or the time limit ended it.
+    /// The caller or Muse ended the call.
     case finished
     /// The connection went. It can be called again on the next one.
     case lost
@@ -11,16 +11,20 @@ public enum MuseVoiceEnd: Equatable, Sendable {
 /// What the app does with a call. All of it runs on the main actor.
 public struct MuseVoiceHandlers {
     let ready: @MainActor () -> Void
+    let beginsSound: @MainActor () -> Void
     let sound: @MainActor (Data) -> Void
     /// What Muse said, in text, once it has said it.
     let said: @MainActor (String) -> Void
     let interrupted: @MainActor () -> Void
     let ended: @MainActor (MuseVoiceEnd) -> Void
 
-    public init(ready: @escaping @MainActor () -> Void, sound: @escaping @MainActor (Data) -> Void,
+    public init(ready: @escaping @MainActor () -> Void,
+                beginsSound: @escaping @MainActor () -> Void = {},
+                sound: @escaping @MainActor (Data) -> Void,
                 said: @escaping @MainActor (String) -> Void = { _ in },
                 interrupted: @escaping @MainActor () -> Void, ended: @escaping @MainActor (MuseVoiceEnd) -> Void) {
         self.ready = ready
+        self.beginsSound = beginsSound
         self.sound = sound
         self.said = said
         self.interrupted = interrupted
@@ -32,8 +36,6 @@ public struct MuseVoiceHandlers {
 @MainActor
 final class MuseVoiceCall {
     static let readyLimit = 35.0
-    static let idleLimit = 300.0
-    static let overallLimit = 1800.0
     /// Half a second. Older sound is dropped rather than sent late.
     static let longestBacklog = 12
     static let longestReply = 64 * 1024
@@ -55,9 +57,10 @@ final class MuseVoiceCall {
     private var words = ""
     /// The pieces were delivered when the reply ended. Its whole text may still follow, and is the same answer.
     private var deliveredPieces = false
-    private var replies: Set<String> = []
+    private var seenReplies: Set<String> = []
+    private var audibleReplies: Set<String> = []
     private var interruptedReplies: Set<String> = []
-    private var lastActivity: Date
+    private var nextSoundStartsReply = true
     private var watchdog: Task<Void, Never>?
 
     init(node: String, now: @escaping @MainActor () -> Date = { Date() }, handlers: MuseVoiceHandlers,
@@ -67,25 +70,22 @@ final class MuseVoiceCall {
         self.handlers = handlers
         self.send = send
         started = now()
-        lastActivity = started
     }
 
     func begin() {
         _ = send(MuseVoiceWire.start(call: id, node: node))
+        // After connection the shared listening preference owns inactivity.
         watchdog = Task { [weak self] in
-            while !Task.isCancelled {
+            while !Task.isCancelled, self != nil {
                 do { try await Task.sleep(for: .seconds(1)) } catch { return }
-                self?.checkLimits()
+                self?.checkStartupTimeout()
             }
         }
     }
 
-    func checkLimits() {
-        guard !isOver else { return }
-        let time = now()
-        if !isReady, time.timeIntervalSince(started) >= Self.readyLimit { finish(.refused("Muse didn’t answer the voice call.")) }
-        else if time.timeIntervalSince(started) >= Self.overallLimit
-                    || time.timeIntervalSince(lastActivity) >= Self.idleLimit { finish(.finished) }
+    func checkStartupTimeout() {
+        guard !isOver, !isReady, now().timeIntervalSince(started) >= Self.readyLimit else { return }
+        finish(.refused("Muse didn’t answer the voice call."))
     }
 
     func receive(_ payload: MuseServiceFrame.Payload?) {
@@ -120,25 +120,37 @@ final class MuseVoiceCall {
         switch event {
         case .ready(let thread):
             self.thread = thread
-            lastActivity = now()
             guard !isReady else { return }
             isReady = true
+            watchdog?.cancel()
+            watchdog = nil
             handlers.ready()
         case .speech:
             // The caller speaks over Muse: what is still coming of the old replies is not played.
-            lastActivity = now()
-            interruptedReplies.formUnion(replies)
+            interruptedReplies.formUnion(seenReplies)
+            seenReplies.removeAll()
+            audibleReplies.removeAll()
+            nextSoundStartsReply = true
             handlers.interrupted()
         case .hold(let value): held = value
         case .stop: finish(.finished)
         case .audio(let pcm, let reply):
+            guard isReady else { return }
             if let reply {
                 guard !interruptedReplies.contains(reply) else { return }
-                replies.insert(reply)
+                // Even a silent lead-in belongs to a reply the caller can interrupt.
+                seenReplies.insert(reply)
             }
-            // Silence keeps the line open. It is not activity.
-            guard isReady, pcm.contains(where: { $0 != 0 }) else { return }
-            lastActivity = now()
+            // Silence keeps the line open without starting a spoken reply.
+            guard pcm.contains(where: { $0 != 0 }) else { return }
+            // Some calls omit response.created. Use the first audible packet
+            // for each response ID, with event boundaries for ID-less audio.
+            if let reply {
+                if audibleReplies.insert(reply).inserted { handlers.beginsSound() }
+            } else if nextSoundStartsReply {
+                handlers.beginsSound()
+            }
+            nextSoundStartsReply = false
             handlers.sound(pcm)
         case .words(let more):
             guard isReady, words.utf8.count + more.utf8.count <= Self.longestReply else { return }
@@ -147,16 +159,15 @@ final class MuseVoiceCall {
             if !deliveredPieces || !words.isEmpty { deliver(whole.isEmpty ? words : whole) }
             deliveredPieces = false
         case .replyStarted:
-            lastActivity = now()
+            nextSoundStartsReply = true
             deliveredPieces = false
         case .replyEnded:
+            nextSoundStartsReply = true
             // The whole text doesn't always come. What came in pieces is then the answer.
-            lastActivity = now()
             if !words.isEmpty { deliveredPieces = true }
             deliver(words)
-        case .activity: lastActivity = now()
         case .dead: finish(isReady ? .lost : .refused("Muse couldn’t start the voice call."))
-        case .other: break
+        case .activity, .other: break
         }
     }
 
@@ -164,7 +175,6 @@ final class MuseVoiceCall {
         words = ""
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard isReady, !text.isEmpty, text.utf8.count <= Self.longestReply else { return }
-        lastActivity = now()
         handlers.said(text)
     }
 

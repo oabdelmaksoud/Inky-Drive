@@ -6,23 +6,18 @@ import UIKit
 struct MuseHome: View {
     let model: ProbeModel
     let assistant: Assistant
-    @AppStorage("skymuse.cloud.provider") private var cloudProvider = ""
     @State private var tools = false
     @State private var live: MuseLive
     @State private var vpnChoice = VPNChoice(.session)
-    @State private var editingModels = false
     @State private var sheet: Sheet?
     @State private var problem = ""
     @State private var startAfterGuide = false
-    @State private var pendingAssistant: Assistant?
-    @AppStorage(Assistant.key) private var selectedAssistant = Assistant.chatGPT
     @State private var inbox: ReplyInbox
     @AppStorage("glide.connectedOnce") private var returning = false
     @AppStorage(PhoneSetupRecovery.key) private var recovery = PhoneSetupRecovery.none
     @Environment(\.scenePhase) private var phase
     @Environment(\.dynamicTypeSize) private var textSize
-    @AppStorage private var sawGuide: Bool
-    @AppStorage(Assistant.automaticSharingKey) private var allowsMuse = false
+    @AppStorage("glide.sawSharingGuide") private var sawGuide = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric private var orbSize = 164.0
     private let ink = AssistantStyle.ink
@@ -31,13 +26,11 @@ struct MuseHome: View {
     init(model: ProbeModel, assistant: Assistant) {
         self.model = model
         self.assistant = assistant
-        _sawGuide = AppStorage(wrappedValue: false, assistant == .cloud ? "skymuse.cloud.sawGuide" : assistant == .apple ? "skymuse.automatic.sawGuide" : "glide.sawSharingGuide")
         _live = State(initialValue: MuseLive(assistant))
         _inbox = State(initialValue: assistant.replies.inbox)
     }
 
     private var name: String { assistant.name }
-    private var isAutomatic: Bool { assistant == .apple || assistant == .cloud }
 
     private enum Sheet: String, Identifiable {
         case pair, scanner, phone, settings, guide
@@ -48,11 +41,8 @@ struct MuseHome: View {
         (recovery == .none || recovery == .verification) && ((returning && model.localConnection.hasEmbeddedProvider) || model.phoneReady)
     }
 
-    private var playingReply: Bool {
-        live.talk.appleVoice?.playing == true || live.talk.appleVoice?.speakerMuted == true
-    }
     private var isListening: Bool {
-        isConnected && live.talk.phase == .on && !live.talk.muted && !playingReply &&
+        isConnected && live.talk.phase == .on && !live.talk.muted &&
         !live.talk.hearsNothing && !live.talk.isWaiting
     }
     private var isConnected: Bool { live.phase == .live && !live.recoveringPhone && live.linkState == .connected && live.trouble == nil && !live.isPaused }
@@ -65,7 +55,7 @@ struct MuseHome: View {
         case .preparing: return "Getting ready…"
         case .off where live.isReady && !model.localConnection.hasEmbeddedProvider && !model.phoneReady:
             return "Inky VPN missing"
-        case .off: return assistant == .cloud && !live.isReady ? "Choose a provider" : !live.isReady ? (isAutomatic ? "Automatic Mode isn’t ready" : "Connect Muse") : phoneReady ? "Ready to dive?" : "Connect this iPhone"
+        case .off: return !live.isReady ? "Connect Muse" : phoneReady ? "Ready to dive?" : "Connect this iPhone"
         case .live: break
         }
         if live.recoveringPhone { return live.isPaused ? "Paused · Reconnecting…" : "Reconnecting…" }
@@ -80,7 +70,7 @@ struct MuseHome: View {
         if live.talk.isWaiting { return "Working" }
         if showsReply { return "Reply" }
         return switch live.talk.phase {
-        case .on: playingReply ? "Speaking" : live.talk.muted ? "Microphone muted" : "Listening"
+        case .on: live.talk.muted ? "Microphone muted" : "Listening"
         case .starting: "Connecting…"
         case .off: "Microphone off"
         }
@@ -92,15 +82,8 @@ struct MuseHome: View {
         case .off where live.isReady && !model.localConnection.hasEmbeddedProvider && !model.phoneReady:
             return GlideReconnectError.missingTunnelMessage
         case .off:
-            if assistant == .cloud {
-                return live.isReady ? CloudSettings.homeSummary : "Choose a model in Settings."
-            }
-            if !live.isReady { return AppleAssistant.obstacle.flatMap { isAutomatic ? $0 : nil } ?? "Connect your Muse once. Inky then remembers it." }
+            if !live.isReady { return "Connect your Muse once. Inky then remembers it." }
             guard phoneReady else { return "Set up screen sharing and touch control." }
-            if isAutomatic {
-                return allowsMuse && live.link.paired ? "Muse handles complex requests."
-                    : "Requests stay on this iPhone."
-            }
             return "Share your screen and mic with Muse."
         case .live: break
         }
@@ -108,16 +91,17 @@ struct MuseHome: View {
         if live.isPaused { return "\(name) can’t hear you, see your screen or tap until you resume." }
         if live.trouble != nil { return "\(name) can’t control your iPhone right now. If this doesn’t clear in a few seconds, tap Stop, then start again." }
         if case .waiting(let reason) = live.linkState { return reason }
-        guard live.linkState == .connected else { return assistant != .muse ? "Getting speech recognition ready. The first time can take a minute." : "" }
+        guard live.linkState == .connected else { return "" }
         if live.talk.hearsNothing {
             return "If you’re speaking, close Device Hub on your Mac. If that doesn’t help, restart your iPhone."
         }
         if showsReply { return live.talk.reply }
-        if live.talk.isWaiting { return live.apple.map { $0.progress + " Say “stop” to cancel." } ?? "Muse is working on what you said. You can say more." }
+        if live.talk.mediaQuiet.active && live.talk.style == .call { return "Text replies while media plays." }
+        if live.talk.isWaiting { return "Muse is working on what you said. You can say more." }
         return switch live.talk.phase {
         case .on: "Say what you’d like to do."
-        case .starting: assistant != .muse ? "Getting speech recognition ready. The first time can take a minute." : "Connecting your voice."
-        case .off: assistant != .muse ? "Tap Talk to resume." : "You can still ask in the Muse app."
+        case .starting: "Connecting your voice."
+        case .off: "You can still ask in the Muse app."
         }
     }
 
@@ -127,7 +111,7 @@ struct MuseHome: View {
             ScrollView {
                 VStack(spacing: 0) {
                     header(compact)
-                    if live.phase == .off { AssistantSwitch(editingModels:$editingModels).padding(.top, 12) }
+                    if live.phase == .off { AssistantSwitch().padding(.top, 12) }
                     if !showsReply { Spacer(minLength: compact ? 12 : 30) }
                     bloom(geo.size, compact)
                         .task(id: avatarSyncKey) { await syncAvatar() }
@@ -151,13 +135,6 @@ struct MuseHome: View {
                             .frame(maxWidth: 340).padding(.bottom, 16)
                     }
                     if live.phase == .live, live.talk.style == .call { ReplyVolumeWarning() }
-                    #if DEBUG
-                    if live.orderedTrial, let trial = InkyTrial.current {
-                        Text(trial.title + " · stops automatically")
-                            .font(.caption).padding(.bottom, 6)
-                            .accessibilityIdentifier(trial == .navigation ? "inky.navigation.trial" : "inky.calculator.trial")
-                    }
-                    #endif
                     if live.phase == .live { sessionControls } else { primaryButton }
                     footer
                     Color.clear.frame(height: compact ? 12 : 30).accessibilityHidden(true)
@@ -196,12 +173,6 @@ struct MuseHome: View {
         .sensoryFeedback(.impact(weight: .light, intensity: 0.75), trigger: live.phase == .live) { was, now in !was && now }
         .sensoryFeedback(.impact(weight: .medium, intensity: 0.85), trigger: live.phase == .live) { was, now in was && !now }
         .sheet(item: $sheet, onDismiss: {
-            // Change the owning home after the sheet leaves, keeping each inbox and approval mode intact.
-            if let next = pendingAssistant {
-                pendingAssistant = nil
-                if live.phase == .off { selectedAssistant = next }
-                return
-            }
             guard startAfterGuide else { return }
             startAfterGuide = false
             sawGuide = true
@@ -209,25 +180,9 @@ struct MuseHome: View {
         }) { sheet in
             switch sheet {
             case .settings:
-                MuseSettings(model: model, live: live, phoneReady: phoneReady, chooseAssistant: { next in
-                    guard live.phase == .off else { return }
-                    pendingAssistant = next
-                    self.sheet = nil
-                }, pairAgain: { self.sheet = .pair })
+                MuseSettings(model: model, live: live, phoneReady: phoneReady, pairAgain: { self.sheet = .pair })
             case .guide:
-                if assistant == .apple, live.link.paired {
-                    SharingGuide(disclosure: Assistant.automaticDisclosure, continueLocally: {
-                        allowsMuse = false
-                        startAfterGuide = true
-                    }) {
-                        allowsMuse = true
-                        startAfterGuide = true
-                    }
-                } else {
-                    SharingGuide(recipient: assistant.recipient, disclosure: assistant != .muse ? offlineConsent : nil) {
-                        startAfterGuide = true
-                    }
-                }
+                SharingGuide(recipient: assistant.recipient) { startAfterGuide = true }
             case .pair: MusePairSetup(link: live.link) { self.sheet = .scanner }
             case .scanner: MuseScanner(onScanned: pair)
             case .phone: NavigationStack { PhoneSetup(model: model) }
@@ -240,9 +195,6 @@ struct MuseHome: View {
             resetAutoApproval()
         }
         // Muse itself can end the pairing too.
-        .onChange(of: live.apple?.progress) { _, value in
-            if let value, !value.isEmpty, !live.isPaused { live.talk.activity.showProgress(value) }
-        }
         .onChange(of: live.link.paired) { _, paired in
             if !paired { resetPairingPermissions() }
         }
@@ -379,8 +331,6 @@ struct MuseHome: View {
 
     private func bloom(_ size: CGSize, _ compact: Bool) -> some View {
         let isActive = live.phase != .off
-        let claude = assistant == .cloud && cloudProvider == CloudProvider.claude.rawValue
-        let still = reduceMotion || claude
         let diameter = min(orbSize, size.width * (showsReply ? 0.22 : 0.33), size.height * (compact ? 0.15 : 0.25))
         let visible = sheet == nil && !inbox.presented
         return Group {
@@ -389,14 +339,13 @@ struct MuseHome: View {
                 MuseSyncedAvatar(image: avatar.image, clip: clip, size: diameter, visible: visible && !live.isPaused)
             } else {
                 SkydiveBloom(size: diameter, listening: isListening, visible: visible,
-                             artwork: claude ? .claude : assistant == .muse ? .muse : .inky,
-                             idle: !isActive && !editingModels,
+                             artwork: .muse, idle: !isActive,
                              sample: { [live] in live.talk.inputWaveform })
             }
         }
-            .scaleEffect(still ? 1 : isListening ? 1.055 : isActive ? 0.96 : 1)
-            .animation(still ? nil : .spring(duration: 0.45, bounce: 0.19), value: isListening)
-            .animation(still ? nil : .easeInOut(duration: 0.22), value: isActive)
+            .scaleEffect(reduceMotion ? 1 : isListening ? 1.055 : isActive ? 0.96 : 1)
+            .animation(reduceMotion ? nil : .spring(duration: 0.45, bounce: 0.19), value: isListening)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: isActive)
             .padding(.vertical, !showsReply ? 0 : compact ? 20 : min(56, size.height * 0.07))
     }
 
@@ -437,17 +386,8 @@ struct MuseHome: View {
     private var sessionControls: some View {
         let layout = textSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 4)) : AnyLayout(HStackLayout(spacing: 0))
         return VStack(spacing: 8) {
-            #if DEBUG
-            if AppleAssistant.calculatorCheck, !live.orderedTrial, assistant == .apple, !allowsMuse, isListening,
-               let apple = live.apple, !apple.isWorking {
-                Button("Test Calculator") { apple.checkOrderedTaps() }
-                    .font(.headline).foregroundStyle(blue).frame(minHeight: 44)
-                Text("Calculator only · half of 14, half of 10, double 2")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            #endif
             if live.talk.phase == .off, !live.isPaused, !live.recoveringPhone {
-                Button { Task { await live.talk.start() } } label: { Label(isAutomatic ? "Talk" : "Talk to \(name)", systemImage: "mic").assistantControl() }
+                Button { Task { await live.talk.start() } } label: { Label("Talk to \(name)", systemImage: "mic").assistantControl() }
                     .accessibilityIdentifier("muse.talk")
             }
             layout {
@@ -476,40 +416,37 @@ struct MuseHome: View {
 
     private var primaryTitle: String {
         if live.phase == .preparing { return "Cancel" }
-        if assistant == .cloud && !live.isReady { return "Configure provider" }
-        return !live.isReady ? (isAutomatic ? "Check again" : "Connect Muse") : phoneReady ? "Start sharing" : "Set up phone control"
+        return !live.isReady ? "Connect Muse" : phoneReady ? "Start sharing" : "Set up phone control"
     }
 
     @ViewBuilder private var footer: some View {
         if live.phase == .off, live.isReady {
-            ApprovalPreference(live: live) { provider, enabled, transactions in
-                if let provider {
-                    let guided = live.autonomy == .guided
-                    let all = enabled.wrappedValue
-                    let detail = all ? "All \(provider) actions auto-approved" :
-                        guided ? "\(provider) · Guided always asks" : "\(provider) · Labeled taps only"
-                    HomeTransactionControl(allowed: all || guided ? .constant(all) : transactions,
-                                           detail: detail, locked: all || guided) { sheet = .settings }
-                }
+            ApprovalPreference(live: live) { enabled, transactions, extreme in
+                let guided = live.autonomy == .guided
+                let all = enabled.wrappedValue
+                let detail = all ? "All Muse actions auto-approved" :
+                    guided ? "Muse · Guided always asks" : "Muse · Includes verified Send icons"
+                HomeTransactionControl(allowed: all || guided ? .constant(all) : transactions,
+                                       extreme: extreme, detail: detail, locked: all || guided,
+                                       guided: guided) { sheet = .settings }
             }
         }
         if live.phase == .off, live.isReady, phoneReady {
-            Button("How to share your screen") { sheet = .guide }.font(.footnote).frame(minHeight: 44)
+            Button("How to share your screen", action: presentGuide).font(.footnote).frame(minHeight: 44)
         }
         if live.phase == .live {
             Label(live.isPaused ? "Paused · Nothing is shared with \(name)"
-                  : assistant == .cloud ? CloudSettings.homeSummary
-                  : isAutomatic ? (allowsMuse && live.link.paired ? "Automatic Mode · Muse enabled" : "On this iPhone only")
                   : live.talk.phase == .on ? "Sharing screen and microphone with Muse" : "Sharing screen with Muse",
                   systemImage: "dot.radiowaves.left.and.right")
                 .font(.footnote).foregroundStyle(ink.opacity(0.75)).padding(.top, 18)
         }
         if live.isReady, live.phase == .live {
-            ApprovalPreference(live: live) { provider, enabled, transactions in
+            ApprovalPreference(live: live) { enabled, transactions, extreme in
                 Button { sheet = .settings } label: {
                     let allowed = transactions.wrappedValue && live.autonomy != .guided
                     let mode = allowed ? "Send, buy and delete allowed" : live.autonomy.rawValue
-                    Label(enabled.wrappedValue ? "All \(provider ?? "") actions auto-approved" : mode,
+                    let summary = enabled.wrappedValue ? "All Muse actions auto-approved" : mode
+                    Label(extreme.wrappedValue ? "Extreme · " + summary : summary,
                           systemImage: enabled.wrappedValue || allowed ? "bolt.shield" : "checkmark.shield")
                 }
                 .font(.footnote).padding(.top, 10).accessibilityIdentifier("muse.sensitiveNotice")
@@ -521,7 +458,7 @@ struct MuseHome: View {
         guard OfflineLaunch.shared.consume(onTimeout: {
             live.offlineShortcutTimedOut(model)
         }) else { return }
-        guard !tools, !editingModels, sheet == nil, !inbox.presented, live.isReady, phoneReady, sawGuide else {
+        guard !tools, sheet == nil, !inbox.presented, live.isReady, phoneReady, sawGuide else {
             if live.offlineProgress != nil { live.cancelOfflineStart(model) }
             else if live.phase == .off { problem = "Finish setting up \(name) first: tap the button below." }
             OfflineLaunch.shared.finish()
@@ -540,25 +477,20 @@ struct MuseHome: View {
     }
 
     private var offlineConsent: String {
-        if assistant == .cloud { return CloudSettings.disclosure }
-        if isAutomatic {
-            return allowsMuse && live.link.paired ? Assistant.automaticDisclosure
-                : "Inky uses your microphone and entire screen on this iPhone. Choose Muse or Cloud in Settings for complex requests."
-        }
         return "Starting a session shares your microphone and entire screen, including visible notifications, with Muse."
     }
 
+    private func presentGuide() {
+        sheet = .guide
+    }
+
     private func primaryAction() {
-        guard !tools else { return }
+        guard !tools, sheet == nil else { return }
         problem = ""
         if live.phase != .off { live.stop(); return }
-        guard live.isReady else {
-            if assistant == .cloud { sheet = .settings }
-            else if isAutomatic { problem = AppleAssistant.obstacle ?? "" } else { sheet = .pair }
-            return
-        }
+        guard live.isReady else { sheet = .pair; return }
         guard phoneReady else { sheet = .phone; return }
-        guard sawGuide else { sheet = .guide; return }
+        guard sawGuide else { presentGuide(); return }
         live.start(model) {
             let accepted = await vpnChoice.confirm()
             if !accepted, !Task.isCancelled { recovery = .vpn }
@@ -567,27 +499,15 @@ struct MuseHome: View {
     }
 
     private func resetAutoApproval() {
-        for route in [ActionApprovalRoute.muse, .iphoneWithMuse] {
-            UserDefaults.standard.removeObject(forKey: TransactionPermission.key(for: route.key))
-        }
-        UserDefaults.standard.set(false, forKey: ActionApprovalRoute.iphoneWithMuse.key)
-        if assistant == .muse {
-            if live.phase != .off { live.stop() }
-            live.setAutoApproval(false)
-        } else {
-            UserDefaults.standard.set(false, forKey: MuseLive.autoApprovalKey)
-        }
+        UserDefaults.standard.removeObject(forKey: TransactionPermission.key(for: ActionApprovalRoute.muse.key))
+        UserDefaults.standard.removeObject(forKey: TransactionPermission.extremeKey(for: ActionApprovalRoute.muse.key))
+        if live.phase != .off { live.stop() }
+        live.setAutoApproval(false)
     }
 
     private func resetPairingPermissions() {
-        // A pairing can be replaced in either mode. Neither should inherit the old account's permissions.
-        allowsMuse = false
         resetAutoApproval()
-        if assistant != .cloud { live.autonomy = .balanced }
-        for mode in [Assistant.muse, .apple] where mode != assistant {
-            UserDefaults.standard.removeObject(forKey: MuseLive.autonomyKey(mode))
-        }
-        // Automatic history includes on-device replies from before Muse was paired.
+        live.autonomy = .balanced
         AssistantReplies.muse.inbox.clear()
     }
 

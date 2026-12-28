@@ -33,6 +33,21 @@ private final class StubServer: URLProtocol {
         StubServer.requests = 0
     }
 
+    @Test func warmingAndQueuedCommandsCannotInheritPhoneAccess() async throws {
+        #expect(link.commandAtReceipt() == nil)
+        var calls = [String]()
+        link.onCommand = { _, _ in calls.append("first"); return .ok() }
+        let queued = try #require(link.commandAtReceipt())
+        link.onCommand = nil
+        #expect(link.commandAtReceipt() == nil)
+        link.onCommand = { _, _ in calls.append("second"); return .ok() }
+        let stale = await queued(.health, 1)
+        #expect(!stale.succeeded && calls.isEmpty)
+        let current = try #require(link.commandAtReceipt())
+        let fresh = await current(.health, 1)
+        #expect(fresh.succeeded && calls == ["second"])
+    }
+
     @Test func onlyARealRefusalEndsThePairing() async {
         for (status, refused) in [(401, true), (403, true), (400, true), (500, false), (429, false), (0, false)] {
             StubServer.status = status

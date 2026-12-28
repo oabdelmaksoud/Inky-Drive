@@ -84,10 +84,12 @@ private final class Events: NSObject, RTCDataChannelDelegate {
 
 @MainActor @Observable final class GlideLive {
     let speech = SpokenReplies()
+    let mediaQuiet = MediaQuiet()
     private static let ssl: Void = { RTCInitializeSSL() }()
     @ObservationIgnored private var capture: SkydiveAudio?
     var inputWaveform: UInt64 { capture?.waveformSnapshot ?? 0 }
     @ObservationIgnored private var callFactory: RTCPeerConnectionFactory?
+    @ObservationIgnored private var peerPrep: PeerPrep?
     private(set) var active = false
     private(set) var connected = false
     @ObservationIgnored private var recordedFirstPhoneAction = false
@@ -202,7 +204,9 @@ private final class Events: NSObject, RTCDataChannelDelegate {
             lastServerReplyAt = start
             let session = generation
             var mutedByReply = false
-            speech.say(next.text, onPlayback: { [weak self] in
+            mediaQuiet.beginReply()
+            if !mediaQuiet.permitsSpeech && speech.enabled { diagnostics.quietReply() }
+            speech.say(next.text, mediaQuiet: mediaQuiet, onPlayback: { [weak self] in
                 guard let self, self.generation == session, self.streaming else { return }
                 self.measureResponse(at: ProcessInfo.processInfo.systemUptime, playback: true)
             }) { [weak self, weak track = microphone] muted in
@@ -304,7 +308,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
             let content = UNMutableNotificationContent()
             content.title = SessionActivity.alertTitle(for:update.kind)
             content.body = update.preview.text
-            content.sound = .default
+            if !AVAudioSession.sharedInstance().isOtherAudioPlaying { content.sound = .default }
             content.interruptionLevel = .timeSensitive
             let request = UNNotificationRequest(identifier:Self.notificationID, content:content, trigger:nil)
             do {
@@ -369,6 +373,12 @@ private final class Events: NSObject, RTCDataChannelDelegate {
     private var inputLease = CallInputLease()
     private var generation = UUID()
     private var allowsTransactions = false
+    private var allowsExtreme = false
+    private var extremeActive: Bool {
+        allowsExtreme && allowsTransactions &&
+        UserDefaults.standard.bool(forKey: TransactionPermission.chatGPTKey) &&
+        UserDefaults.standard.bool(forKey: TransactionPermission.chatGPTExtremeKey)
+    }
     private var device: DeviceSession?
     private var recoveringPhone = false
     private var screenGeometry: GlideScreenGeometry?
@@ -455,6 +465,12 @@ private final class Events: NSObject, RTCDataChannelDelegate {
             if !speech.enabled && AVAudioSession.sharedInstance().category == .record { try PhoneMic.activate() }
             else { try Self.activateAudio() }
         } catch { audioFailed(); return }
+        mediaQuiet.start { [weak self] quiet in
+            guard let self else { return }
+            diagnostics.mediaQuiet(quiet)
+            capture?.silenceOutput = quiet
+            if quiet { speech.interrupt() }
+        }
         microphone?.isEnabled = true
         guard capture?.startCapture() == true else {
             recordInput()
@@ -477,7 +493,8 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         let session = AVAudioSession.sharedInstance()
         diagnostics.route(muted:AVAudioApplication.shared.isInputMuted,
                           builtIn:session.currentRoute.inputs.contains { $0.portType == .builtInMic },
-                          recordingOnly:session.category == .record, signal:capture.hasSignal)
+                          recordingOnly:session.category == .record, signal:capture.hasSignal,
+                          voiceProcessing:capture.voiceProcessingActive)
         diagnostics.input(frames:Int(capture.inputFrames), forwarded:Int(capture.deliveredFrames),
                           signal:capture.hasSignal, status:capture.lastStatus)
     }
@@ -503,7 +520,9 @@ private final class Events: NSObject, RTCDataChannelDelegate {
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .milliseconds(60)) } catch { return }
                 guard let self, self.streaming, let capture = self.capture else { return }
-                self.timing.waveform(capture.waveformSnapshot, now: ProcessInfo.processInfo.systemUptime,
+                let meter = capture.waveformSnapshot
+                self.diagnostics.observeLevel(meter)
+                self.timing.waveform(meter, now: ProcessInfo.processInfo.systemUptime,
                                      playing: self.speech.playing)
             }
         }
@@ -622,6 +641,8 @@ private final class Events: NSObject, RTCDataChannelDelegate {
 
     func pause() {
         guard streaming else { return }
+        mediaQuiet.stop()
+        capture?.silenceOutput = false
         speech.finish()
         launcher.cancelLaunch()
         transition = UUID()
@@ -669,9 +690,12 @@ private final class Events: NSObject, RTCDataChannelDelegate {
     func stop(_ reason: String = "Session ended.", _ end: GlideReport.End = .stopped, allowCellularRestart: Bool = false) {
         guard active else { return }
         awaitingPicker = false
+        peerPrep?.cancel()
+        peerPrep = nil
         displayCapture?.close()
         displayCapture = nil
         displayCaptureFrame = nil
+        mediaQuiet.stop()
         speech.finish()
         launcher.cancelLaunch()
         if let audioObserver { NotificationCenter.default.removeObserver(audioObserver) }
@@ -736,14 +760,19 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         if !active { message = "" }
     }
 
-    func start(_ model: ProbeModel, _ account: GlideAccount, meter: Task<AccountUsage?,Never>, tappedAt: Double) {
+    func start(_ model: ProbeModel, _ account: GlideAccount, meter: Task<AccountUsage?,Never>, tappedAt: Double,
+               prep: PeerPrep? = nil, preparedCapture: LiveDisplayCapture? = nil) {
         guard !active, model.readyToStream, let session = model.session,
               let geometry = model.latestFrame?.glideGeometry else {
             SkyPhoneAnalytics.gate(.blocked, reason:.screenUnavailable)
             message = "Inky couldn’t read your screen."; return
         }
+        peerPrep = prep
+        displayCapture = preparedCapture
         prepareNotifications()
+        sharingTimeout = SharingTimeout()
         allowsTransactions = UserDefaults.standard.bool(forKey: TransactionPermission.chatGPTKey)
+        allowsExtreme = allowsTransactions && UserDefaults.standard.bool(forKey: TransactionPermission.chatGPTExtremeKey)
         inputLease = CallInputLease()
         active = true; message = "Keep Inky open until you’re connected."; device = session
         frameModel = model
@@ -790,7 +819,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                 SkyPhoneAnalytics.gate(.allowed)
                 try Task.checkCancellation()
                 do {
-                    let displayCapture = LiveDisplayCapture()
+                    let displayCapture = preparedCapture ?? LiveDisplayCapture()
                     self.displayCapture = displayCapture
                     awaitingPicker = true
                     // Keep the native session supplied even when its previous still
@@ -867,11 +896,106 @@ private final class Events: NSObject, RTCDataChannelDelegate {
 
     private static func activateAudio() throws {
         let audio = AVAudioSession.sharedInstance()
-        try audio.setCategory(.playAndRecord,mode:.default,options:[.defaultToSpeaker,.allowBluetoothHFP,.mixWithOthers])
+        let options: AVAudioSession.CategoryOptions = [.defaultToSpeaker,.allowBluetoothHFP,.mixWithOthers]
+        do { try audio.setCategory(.playAndRecord,mode:.voiceChat,options:options) }
+        catch { try audio.setCategory(.playAndRecord,mode:.default,options:options) }
         try? audio.setPreferredSampleRate(48000)
         try? audio.setPreferredIOBufferDuration(0.01)
         try? audio.setAllowHapticsAndSystemSoundsDuringRecording(true)
         try audio.setActive(true)
+    }
+
+    /// Local negotiation can overlap the iOS picker and phone verification. Only
+    /// connect() activates audio, signals the server or attaches the event listener.
+    @MainActor final class PeerPrep {
+        fileprivate struct Local {
+            let factory: RTCPeerConnectionFactory
+            let io: SkydiveAudio
+            let pc: RTCPeerConnection
+            let mic: RTCAudioTrack
+            let source: RTCVideoSource
+            let capturer: RTCVideoCapturer
+            let screen: RTCRtpTransceiver
+            let data: RTCDataChannel
+            let sdp: String
+        }
+
+        private var task: Task<Void, Error>?
+        private var stage = SessionConnection.Stage.peerCreation
+        private var pending: RTCPeerConnection?
+        private var local: Local?
+
+        init() {
+            task = Task { [weak self] in
+                guard let self else { throw CancellationError() }
+                try Task.checkCancellation()
+                try await prepare()
+            }
+        }
+
+        func cancel() {
+            task?.cancel()
+            task = nil
+            pending?.close()
+            pending = nil
+            local = nil
+        }
+
+        fileprivate func wait(_ trace: SessionConnection) async throws {
+            guard let task else { throw CancellationError() }
+            do { try await task.value }
+            catch { trace.stage = stage; throw error }
+        }
+
+        // Synchronous transfer after the caller rechecks its session identity.
+        fileprivate func take() throws -> Local {
+            guard let local else { throw CancellationError() }
+            self.local = nil
+            pending = nil
+            task = nil
+            return local
+        }
+
+        private func prepare() async throws {
+            stage = .peerCreation
+            let config = RTCConfiguration()
+            config.sdpSemantics = .unifiedPlan
+            _ = GlideLive.ssl
+            let io = SkydiveAudio()
+            let factory = RTCPeerConnectionFactory(encoderFactory:RTCDefaultVideoEncoderFactory(),
+                decoderFactory:RTCDefaultVideoDecoderFactory(),audioDevice:io)
+            let constraints = RTCMediaConstraints(mandatoryConstraints:nil,optionalConstraints:nil)
+            guard let pc = factory.peerConnection(with:config,constraints:constraints,delegate:nil) else {
+                throw GlideError("WebRTC could not start.")
+            }
+            pending = pc
+            stage = .mediaTracks
+            let mic = factory.audioTrack(withTrackId:"mic")
+            let source = factory.videoSource(forScreenCast:true)
+            let capturer = RTCVideoCapturer(delegate:source)
+            let video = factory.videoTrack(with:source,trackId:"screen")
+            let send = RTCRtpTransceiverInit()
+            send.direction = .sendOnly
+            mic.isEnabled = false
+            guard pc.add(mic,streamIds:["glide"]) != nil else { throw GlideError("Microphone track unavailable.") }
+            guard let screen = pc.addTransceiver(with:video,init:send) else { throw GlideError("Screen track unavailable.") }
+            let dc = RTCDataChannelConfiguration()
+            dc.isNegotiated = true; dc.channelId = 0; dc.isOrdered = true
+            stage = .dataChannel
+            guard let data = pc.dataChannel(forLabel:"",configuration:dc) else { throw GlideError("No command channel.") }
+            stage = .offer
+            let offer = try await pc.offer(for:constraints)
+            try Task.checkCancellation()
+            stage = .localDescription
+            try await pc.setLocalDescription(offer)
+            try Task.checkCancellation()
+            stage = .iceGathering
+            for _ in 0..<150 where pc.iceGatheringState != .complete { try await Task.sleep(for:.milliseconds(20)) }
+            try Task.checkCancellation()
+            local = Local(factory:factory, io:io, pc:pc, mic:mic, source:source, capturer:capturer,
+                          screen:screen, data:data, sdp:pc.localDescription?.sdp ?? offer.sdp)
+            StartTrace.note("chatgpt local peer ready")
+        }
     }
 
     private func connect(_ model: ProbeModel, _ account: GlideAccount, _ trace: SessionConnection) async throws {
@@ -879,46 +1003,28 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         let route = model.localConnection.manualStartGeneration
         trace.stage = .audioSession
         try Self.activateAudio()
-        trace.stage = .peerCreation
-        let config = RTCConfiguration()
-        config.sdpSemantics = .unifiedPlan
-        _ = Self.ssl
-        let io = SkydiveAudio()
-        capture = io
-        let factory = RTCPeerConnectionFactory(encoderFactory:RTCDefaultVideoEncoderFactory(),
-            decoderFactory:RTCDefaultVideoDecoderFactory(),audioDevice:io)
-        callFactory = factory
-        let constraints = RTCMediaConstraints(mandatoryConstraints:nil,optionalConstraints:nil)
-        guard let pc = factory.peerConnection(with:config,constraints:constraints,delegate:nil) else {
-            throw GlideError("WebRTC could not start.")
+        let prep = peerPrep ?? PeerPrep()
+        peerPrep = prep
+        try await prep.wait(trace)
+        try Task.checkCancellation()
+        guard active, peerPrep === prep, model.session?.id == device?.id,
+              model.localConnection.manualStartGeneration == route, displayCapture?.running == true else {
+            throw GlideError("Phone control or sharing changed. Tap Start sharing again.")
         }
+        let local = try prep.take()
+        peerPrep = nil
+        let pc = local.pc, data = local.data, screen = local.screen
+        let source = local.source, capturer = local.capturer
+        callFactory = local.factory
+        capture = local.io
+        microphone = local.mic
         peer = pc
-        trace.stage = .mediaTracks
-        let mic = factory.audioTrack(withTrackId:"mic")
-        let source = factory.videoSource(forScreenCast:true)
-        let capturer = RTCVideoCapturer(delegate:source)
-        let video = factory.videoTrack(with:source,trackId:"screen")
-        let send = RTCRtpTransceiverInit()
-        send.direction = .sendOnly
-        mic.isEnabled = false
-        microphone = mic
-        guard pc.add(mic,streamIds:["glide"]) != nil else { throw GlideError("Microphone track unavailable.") }
-        guard let screen = pc.addTransceiver(with:video,init:send) else { throw GlideError("Screen track unavailable.") }
-        let dc = RTCDataChannelConfiguration()
-        dc.isNegotiated = true; dc.channelId = 0; dc.isOrdered = true
-        trace.stage = .dataChannel
-        guard let data = pc.dataChannel(forLabel:"",configuration:dc) else { throw GlideError("No command channel.") }
         let listener = Events()
         events = listener; channel = data; data.delegate = listener
-        trace.stage = .offer
-        let offer = try await pc.offer(for:constraints)
-        try Task.checkCancellation()
-        trace.stage = .localDescription
-        try await pc.setLocalDescription(offer)
-        trace.stage = .iceGathering
-        for _ in 0..<150 where pc.iceGatheringState != .complete { try await Task.sleep(for:.milliseconds(20)) }
-        try Task.checkCancellation()
-        let answer = try await account.answer(pc.localDescription?.sdp ?? offer.sdp,width:cursor.width,height:cursor.height,pairedLaunchAvailable:skydive_launch_available(),trace:trace)
+        StartTrace.note("chatgpt starting authentication")
+        let answer = try await account.answer(local.sdp, width: cursor.width, height: cursor.height,
+                                              pairedLaunchAvailable: skydive_launch_available(),
+                                              allowsTransactions: allowsTransactions, allowsExtreme: allowsExtreme, trace: trace)
         try Task.checkCancellation()
         trace.stage = .remoteDescription
         try await pc.setRemoteDescription(RTCSessionDescription(type:.answer,sdp:answer))
@@ -971,7 +1077,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
             for await _ in signals {
                 guard !Task.isCancelled else { return }
                 if sharingTimeout.expired(speaking: streaming && timing.recentSpeech(at: ProcessInfo.processInfo.systemUptime)) {
-                    stop("Sharing ended after two minutes of inactivity.")
+                    stop("Sharing ended due to inactivity.")
                     return
                 }
                 guard let displayCapture else { return }
@@ -1214,7 +1320,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
             return false
         }
         guard !sharingTimeout.expired(speaking: streaming && timing.recentSpeech(at: ProcessInfo.processInfo.systemUptime)) else {
-            stop("Sharing ended after two minutes of inactivity.")
+            stop("Sharing ended due to inactivity.")
             return false
         }
         guard let restored, restored.id == model.session?.id, restored.device.id == old.device.id,
@@ -1486,12 +1592,18 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                     frameTime <= max(lastAction,shareAfter) && transition == current
                 }
                 diagnostics.frameWait(since:began)
+                // A live provider still has the original instructions after revocation.
+                // Require a new session before accepting any more input in that case.
+                guard !allowsExtreme || extremeActive else {
+                    issue = .safetyCheck
+                    throw GlideError("Action permissions changed. Start sharing again.")
+                }
                 issue = transition != current ? .screenChanged : (!model.inputReady ? .inputUnavailable : .frameTimeout)
                 guard transition == current, streaming, leftApp == model.backgrounded,
                       frameTime > max(lastAction,shareAfter), let geometry = screenGeometry,
                       model.latestFrame.map(valid) == true else { throw GlideError("Screen changed.") }
                 issue = actionKind == .unknown ? .unsupported : .invalidAction
-                guard !editBarrier.blocks(body,arrival:arrival) else {
+                guard !editBarrier.blocks(body,arrival:arrival,extreme:allowsExtreme) else {
                     issue = .oldView
                     deferEditHint()
                     throw GlideError("Check the field before typing.")
@@ -1608,6 +1720,36 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                     shareAfter = lastAction
                     frameTime = .distantPast
                     cursor = GlideCursor(width:cursor.width,height:cursor.height)
+                } else if let edit = LiveEditKey(body,extreme:extremeActive) {
+                    issue = checking ? .safetyCheck : .inputUnavailable
+                    guard !checking, !touching, leftApp, model.backgrounded, model.inputReady,
+                          let device, model.session?.id == device.id, model.latestFrame.map(valid) == true,
+                          GlideControlState.captureIsFresh(frameTime,now:Date()) else {
+                        throw GlideError("Keyboard unavailable.")
+                    }
+                    let input: (DeviceKey, KeyModifiers) = switch edit {
+                    case .enter: (.return, [])
+                    case .backspace: (.delete, [])
+                    case .tab: (.tab, [])
+                    case .escape: (.escape, [])
+                    case .left: (.leftArrow, [])
+                    case .right: (.rightArrow, [])
+                    case .up: (.upArrow, [])
+                    case .down: (.downArrow, [])
+                    case .selectAll: (.character("a"), [.command])
+                    case .undo: (.character("z"), [.command])
+                    }
+                    actionInFlight = true
+                    defer { actionInFlight = false }
+                    issue = .deliveryFailed
+                    try await KeyRelease.send { try await device.command(.keyTap(input.0,modifiers:input.1)) }
+                    try Task.checkCancellation()
+                    inputs += 1
+                    lastAction = Date()
+                    cursor = GlideCursor(width:cursor.width,height:cursor.height)
+                    // Return can commit a form. Wait for a changed screen before
+                    // acknowledging it, as with a tap on the submit button.
+                    navigated = edit == .enter
                 } else if let action = try cursor.decode(body) {
                     issue = checking ? .safetyCheck : .inputUnavailable
                     guard !checking, let device, frameTime > lastAction,
@@ -1630,6 +1772,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                     defer { actionInFlight = false }
                     let contextIsValid = { @MainActor in
                         self.transition == current && self.streaming && self.leftApp && model.backgrounded && model.inputReady &&
+                        (!self.allowsExtreme || self.extremeActive) &&
                         // Publication is frozen until delivery completes. Validate the
                         // latest capture, including orientation and input revision.
                         model.session?.id == device.id && model.latestFrame.map(self.valid) == true
@@ -1671,6 +1814,11 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                 // before awaiting post-action feedback, preserving the native barrier.
                 if streaming && (navigated || tapped || (inputs > before && !touching)) {
                     displayCapture?.fenceChatGPTInput()
+                }
+                // Do not let a queued Return, click or second text portion act on
+                // the pre-edit draft. Publication of the next image reopens input.
+                if allowsExtreme, inputs > before, !navigated, [.text,.press,.hotkey].contains(actionKind) {
+                    inputSince = .infinity
                 }
                 if inputs > before && streaming {
                     if note?.kind == .help || note?.kind == .done { display(nil) }

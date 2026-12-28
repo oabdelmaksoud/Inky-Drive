@@ -1,4 +1,30 @@
 import Foundation
+MainActor.assumeIsolated {
+    var playing = true
+    var changes: [Bool] = []
+    let quiet = MediaQuiet { playing }
+    quiet.start { changes.append($0) }
+    quiet.beginReply()
+    precondition(!quiet.permitsSpeech && changes == [true])
+    playing = false
+    quiet.refresh()
+    precondition(!quiet.permitsSpeech) // no tail of a suppressed reply
+    quiet.beginReply()
+    precondition(quiet.permitsSpeech)
+    playing = true
+    quiet.refresh()
+    quiet.refresh()
+    precondition(!quiet.permitsSpeech && changes == [true, false, true])
+    quiet.stop()
+    playing = false
+    quiet.refresh()
+    precondition(!quiet.permitsSpeech && changes.count == 3)
+    quiet.start { changes.append($0) }
+    quiet.beginReply()
+    precondition(quiet.permitsSpeech)
+    quiet.stop()
+}
+print("Media silence, interrupted replies, fresh replies and session reset passed")
 var policy = ReplyPolicy()
 precondition(policy.next("",now:0) == nil)
 precondition(policy.next("A",now:1) == "A")

@@ -65,8 +65,11 @@ public struct MuseSpeech {
         blocks.append(block)
         if !isSpeaking {
             loud = isLoud ? loud + 1 : 0
-            blocks = Array(blocks.suffix(Self.before + loud))
-            guard loud >= 10 else { return nil }
+            // Short initial words can arrive before the first sustained vowel.
+            // Preserve them in memory without lowering the noise floor.
+            let preRoll = pausePolicy == .onDevice ? 85 : Self.before
+            blocks = Array(blocks.suffix(preRoll + loud))
+            guard loud >= (pausePolicy == .onDevice ? 6 : 10) else { return nil }
             isSpeaking = true
             quiet = 0
             return nil

@@ -167,6 +167,37 @@ rejected(["type":"computer.confirm"])
 rejected(["type":"computer.text","text":"[[draw:box:10,10;20,20]]"])
 rejected(["type":"computer.text","text":"  [[DRAW:pen:bad"])
 rejected(["type":"computer.press","key":"return"])
+let editing: [(String,LiveEditKey)] = [
+    ("Return",.enter),("enter",.enter),("delete",.backspace),("backspace",.backspace),
+    ("escape",.escape),("tab",.tab),("ArrowLeft",.left),("right",.right),("up",.up),("down",.down)
+]
+for (key,expected) in editing {
+    let press: [String:Any] = ["type":"computer.press","key":key]
+    rejected(press)
+    precondition(LiveEditKey(press,extreme:false) == nil)
+    precondition(LiveEditKey(press,extreme:true) == expected)
+    precondition(!GlideCursor.permitsCommand(press,outsideApp:false))
+    for extra: [String:Any] in [["count":2],["count":true],["repeat":2],["character":"a"],["modifiers":["cmd"]],["keys":["a"]]] {
+        precondition(LiveEditKey(press.merging(extra) { a,_ in a },extreme:true) == nil)
+    }
+}
+var protectedEdit = EditBarrier()
+protectedEdit.rejected(now:1)
+for (key,expected) in [("a",LiveEditKey.selectAll),("z",.undo)] {
+    let hotkey: [String:Any] = ["type":"computer.hotkey","keys":["cmd",key]]
+    rejected(hotkey)
+    precondition(LiveEditKey(hotkey,extreme:false) == nil)
+    precondition(LiveEditKey(hotkey,extreme:true) == expected)
+    precondition(protectedEdit.blocks(hotkey,arrival:2,extreme:true))
+    precondition(!protectedEdit.blocks(hotkey,arrival:2))
+    precondition(!GlideCursor.permitsCommand(hotkey,outsideApp:false))
+    for extra: [String:Any] in [["name":"spotlight"],["count":2],["modifiers":["ctrl"]],["key":"a"]] {
+        precondition(LiveEditKey(hotkey.merging(extra) { a,_ in a },extreme:true) == nil)
+    }
+}
+for keys in [["cmd","v"],["cmd","x"],["cmd","return"],["ctrl","a"],["cmd","shift","a"]] {
+    precondition(LiveEditKey(["type":"computer.hotkey","keys":keys],extreme:true) == nil)
+}
 try check(#"{"type":"computer.press","key":"A","count":1,"modifiers":[]}"#,.typeText("A"))
 try check(#"{"type":"computer.press","key":"Space"}"#,.typeText(" "))
 try check(#"{"type":"computer.press","key":"7"}"#,.typeText("7"))

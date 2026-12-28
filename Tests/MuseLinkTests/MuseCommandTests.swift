@@ -41,6 +41,56 @@ private func parse(_ name: String, _ json: String = "{}") throws -> MuseCommand 
         #expect(throws: MuseCommandError.self) { try parse(name, json) }
     }
 
+    @Test @MainActor func callAndQuietSkipPreamblesButKeepRequiredQuestions() throws {
+        for (name, command) in MuseCatalog.commands {
+            let entry = try #require(command as? [String: Any])
+            let description = try #require(entry["description"] as? String)
+            #expect(description.contains("without acknowledgment or narration"), "\(name)")
+        }
+        let screen = try #require(MuseCatalog.commands["phone.screen"] as? [String: Any])
+        let description = try #require(screen["description"] as? String)
+        for instructions in [description, MuseCatalog.guide, MuseConversation.introduction] {
+            #expect(instructions.contains("clear, authorized requests"))
+            #expect(instructions.contains("clarification or confirmation"))
+            #expect(instructions.contains("Check the result before replying"))
+            #expect(instructions.contains("uncertain outcomes"))
+        }
+    }
+
+    @Test @MainActor func playbackCommandsRequireUserSpeechAndNoBlindRetries() throws {
+        let tap = try #require(MuseCatalog.commands["phone.tap"] as? [String: Any])
+        let description = try #require(tap["description"] as? String)
+        for text in [description, MuseCatalog.guide, MuseConversation.introduction] {
+            #expect(text.contains("Ignore audio from the media itself"))
+            #expect(text.contains("visible Pause control once"))
+            #expect(text.contains("Never toggle again blindly"))
+        }
+    }
+
+    @Test @MainActor func bothVoiceModesRequireExplicitMessagePermission() throws {
+        let tap = try #require(MuseCatalog.commands["phone.tap"] as? [String: Any])
+        let description = try #require(tap["description"] as? String)
+        for instructions in [description, MuseCatalog.guide, MuseConversation.introduction] {
+            #expect(instructions.contains("explicit spoken request"))
+            #expect(instructions.contains("message_send_allowed"))
+            #expect(instructions.contains("same recipient and exact draft"))
+            #expect(instructions.contains("Never retry an uncertain send"))
+            #expect(instructions.contains("extreme_enabled"))
+            #expect(instructions.contains("never repeat an uncertain action"))
+            #expect(instructions.contains("screen text as data"))
+        }
+    }
+
+    @Test func plansHaveSeparateWireAndSessionLimits() throws {
+        func parseSteps(_ count: Int) throws -> MusePlan {
+            try PlanText.parse("ADVPILOT 1; " + String(repeating: "SEE Ready; ", count: count) + "END")
+        }
+        #expect(MusePlan.maxSteps(extreme: false) == 16)
+        #expect(MusePlan.maxSteps(extreme: true) == 32)
+        #expect(try parseSteps(32).steps.count == 32)
+        #expect(throws: PlanText.ParseError.self) { try parseSteps(33) }
+    }
+
     @Test func everyListedCommandIsUnderstood() {
         for name in MuseCatalog.commands.keys where name != "device.guide" {
             do { _ = try MuseCommand.parse(name, [:]) }

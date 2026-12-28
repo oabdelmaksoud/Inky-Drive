@@ -1,4 +1,5 @@
 @preconcurrency import ActivityKit
+import AVFAudio
 import Foundation
 import MuseLink
 
@@ -153,15 +154,6 @@ import MuseLink
         let provider: SkydiveAttributes.Provider? = switch assistant {
         case .chatGPT: .chatGPT
         case .muse: .muse
-        case .apple: .iphone
-        case .cloud:
-            switch CloudSettings.selected {
-            case .claude: .claude
-            case .gemini: .gemini
-            case .openAI: .openAI
-            case .openRouter: .openRouter
-            case nil: nil
-            }
         }
         start(provider: provider)
     }
@@ -371,7 +363,9 @@ import MuseLink
                     }
                     sent = replyState
                     score = 100
-                    alert = Self.alertConfiguration(for: nextReply)
+                    // Keep the Island text current without chiming over another app.
+                    alert = AVAudioSession.sharedInstance().isOtherAudioPlaying
+                        ? nil : Self.alertConfiguration(for: nextReply)
                 } else {
                     sent = self.state
                     score = Self.relevanceScore(for: sent)

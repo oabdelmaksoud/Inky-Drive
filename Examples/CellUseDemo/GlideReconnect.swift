@@ -415,28 +415,32 @@ enum PreparationStep: UInt8 {
             deadline = ordinaryDeadline
             return true
         }
-        // A verified shared route cannot be renewed here. Give an in-flight
-        // connection one bounded grace period, without restarting discovery.
-        var settlingSharedConnection = false
+        // On Inky's own route only a verified, established session waiting for
+        // its first picture gets grace. Never restart discovery or change routes.
+        let sharedRoute = localConnection.usingExistingRoute
+        let routeGeneration = localConnection.manualStartGeneration
+        var settlingConnection = false
         while true {
             try Task.checkCancellation()
             if ContinuousClock.now >= deadline {
-                guard !settlingSharedConnection, !frameRetryBudgetSet, !preparingImage, requested,
-                      localConnection.usingExistingRoute,
+                guard !settlingConnection, !frameRetryBudgetSet, !preparingImage, requested,
+                      sharedRoute || (afterSnapshot == nil && retrySnapshot == nil &&
+                                      verifySnapshot == nil && pendingPhoneCheck == .firstFrame),
                       await verification(for: id)?.1 == "succeeded" else { break }
                 try Task.checkCancellation()
-                settlingSharedConnection = true
+                settlingConnection = true
                 deadline = started.advanced(by: .seconds(15))
                 #if os(iOS) && DEBUG
-                StartTrace.note("shared connection deadline " + startState)
+                StartTrace.note((sharedRoute ? "shared connection deadline " : "first frame grace ") + startState)
                 #endif
             }
-            if settlingSharedConnection {
+            if settlingConnection {
                 if lastFailure == .peerAuthenticationFailed || lastFailure == .pairingRejected {
                     throw blocked(.verificationRejected)
                 }
-                guard !backgrounded, !closing, lastFailure == nil, connecting || hasSession,
-                      localConnection.usingExistingRoute, localConnection.status == .connected,
+                guard !backgrounded, !closing, lastFailure == nil, hasSession || (sharedRoute && connecting),
+                      localConnection.usingExistingRoute == sharedRoute, localConnection.status == .connected,
+                      localConnection.manualStartGeneration == routeGeneration,
                       ContinuousClock.now < deadline else { break }
             }
             if requested {
@@ -629,7 +633,7 @@ enum PreparationStep: UInt8 {
         StartTrace.note("phone check deadline " + startState)
         #endif
         outcome = .timeout
-        if settlingSharedConnection, ContinuousClock.now >= deadline, !backgrounded, !closing,
+        if settlingConnection, sharedRoute, ContinuousClock.now >= deadline, !backgrounded, !closing,
            lastFailure == nil, hasSession, pendingPhoneCheck == .firstFrame,
            localConnection.usingExistingRoute, localConnection.status == .connected {
             throw GlideReconnectError.SharedFirstFrameTimeout(phoneID: id)

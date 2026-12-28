@@ -75,6 +75,14 @@ struct ReplyHistory: View {
     @Bindable var inbox: ReplyInbox
     var assistant = Assistant.chatGPT
     @State private var confirmClear = false
+
+    private var emptyMessage: String {
+        switch assistant {
+        case .muse: "Choose Quiet, then ask Muse something during a session. Its answers will appear here."
+        case .chatGPT: "Ask Inky a question during a session. Your answers will appear here."
+        }
+    }
+
     var body: some View {
         NavigationStack(path:$inbox.path) {
             List {
@@ -89,13 +97,13 @@ struct ReplyHistory: View {
                     }
                 }.onDelete(perform:inbox.remove)
                 if !inbox.items.isEmpty {
-                    Section {} footer: { Text("The latest 30 replies stay on this iPhone until you delete them\(assistant == .apple || assistant == .cloud ? "" : live == nil ? " or forget Muse" : " or sign out").") }
+                    Section {} footer: { Text("The latest 30 replies stay on this iPhone until you delete them\(assistant == .muse ? " or forget Muse" : " or sign out").") }
                 }
             }
             .overlay {
                 if inbox.items.isEmpty && !inbox.storageError {
                     ContentUnavailableView("No replies yet",systemImage:"bubble.left.and.text.bubble.right",
-                        description:Text(assistant == .cloud ? "Your cloud provider’s replies will appear here." : assistant == .apple ? "Ask a question in Automatic Mode. Replies will appear here." : live == nil ? "Choose Quiet, then ask Muse something during a session. Its answers will appear here." : "Ask Inky a question during a session. Your answers will appear here."))
+                        description: Text(emptyMessage))
                 }
             }
             .navigationTitle("Replies")

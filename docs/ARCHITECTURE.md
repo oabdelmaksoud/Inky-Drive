@@ -9,10 +9,8 @@ flowchart TD
     A[Voice request] --> B{Selected assistant}
     B --> C[ChatGPT live session]
     B --> D[Muse gadget link]
-    B --> E[Wand: local or cloud]
     C --> F[GlideLive]
-    E --> G[MusePhone]
-    D --> G
+    D --> G[MusePhone]
     F --> H[Session and screen checks]
     G --> H
     H --> I[Paired Device Hub connection]
@@ -24,7 +22,7 @@ flowchart TD
 ## Session paths
 
 - [GlideLive](../Examples/CellUseDemo/GlideLive.swift) connects ChatGPT over WebRTC. It tracks the active screen, sends frames and checks for a visible response to an action. Local button protection and OpenAI confirmation checks are separate.
-- [MuseLive](../Examples/CellUseDemo/MuseLive.swift) owns the Muse and wand session lifecycle. [MusePhone](../Examples/CellUseDemo/MusePhone.swift) handles commands, screen reading and action review. [MuseLink](../Sources/MuseLink) contains pairing, message handling, action planning and provider logic.
+- [MuseLive](../Examples/CellUseDemo/MuseLive.swift) owns the Muse session lifecycle. [MusePhone](../Examples/CellUseDemo/MusePhone.swift) handles commands, screen reading and action review. [MuseLink](../Sources/MuseLink) contains pairing, message handling, action planning and provider logic.
 - [CellUse](../Sources/CellUse) defines phone actions and delivery checks. [CellUseRuntime](../Runtime/Sources/CellUseRuntime) connects those operations to Device Hub. The [packet tunnel extension](../Templates/EmbeddedTunnel) uses [CellUseTunnel](../Sources/CellUseTunnel).
 - [SkydiveActivity](../Examples/SkydiveActivity) presents Live Activity status and replies on supported devices.
 

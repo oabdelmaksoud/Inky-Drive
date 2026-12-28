@@ -1,21 +1,16 @@
 import MuseLink
 import SwiftUI
 
-/// The settings of Muse and Automatic Mode, laid out like ChatGPT's.
+/// Muse pairing, voice, and phone controls.
 struct MuseSettings: View {
     let model: ProbeModel
     @Bindable var live: MuseLive
     let phoneReady: Bool
-    let chooseAssistant: (Assistant) -> Void
     /// Pairing replaces this sheet with its own.
     let pairAgain: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var destination: Destination?
-    @State private var configuringCloud = false
-    @State private var confirmMuse = false
-    @State private var confirmPairing = false
     @State private var confirmForget = false
-    @AppStorage(Assistant.automaticSharingKey) private var allowsMuse = false
 
     private enum Destination: String, Identifiable {
         case phone, tapCheck
@@ -23,92 +18,11 @@ struct MuseSettings: View {
     }
 
     private var name: String { live.assistant.name }
-    private var isAutomatic: Bool { live.assistant == .apple || live.assistant == .cloud }
     private var isActive: Bool { live.phase != .off }
 
-    private enum DestinationForRequest: String, CaseIterable {
-        case phone = "iPhone", muse = "Muse", cloud = "Cloud"
-    }
-
-    private var currentChoice: DestinationForRequest {
-        if live.assistant == .cloud { return .cloud }
-        return allowsMuse && live.link.paired ? .muse : .phone
-    }
-
-    private var selection: Binding<DestinationForRequest> {
-        Binding(get: { configuringCloud ? .cloud : currentChoice }, set: { choice in
-            guard !isActive else { return }
-            configuringCloud = choice == .cloud
-            if choice == .cloud { return }
-            if choice == .muse {
-                if !live.link.paired { confirmPairing = true }
-                else if currentChoice != .muse { confirmMuse = true }
-                return
-            }
-            allowsMuse = false
-            if live.assistant == .cloud { chooseAssistant(.apple) }
-        })
-    }
-
-    @ViewBuilder private var automaticOptions: some View {
-        Section {
-            Picker("Complex requests", selection: selection) {
-                ForEach(DestinationForRequest.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-            }
-            .pickerStyle(.segmented).disabled(isActive)
-            .accessibilityIdentifier("automatic.route")
-            .alert("Pair Muse first?", isPresented: $confirmPairing) {
-                Button("Pair Muse") {
-                    guard !isActive else { return }
-                    pairAgain()
-                }
-                Button("Cancel", role: .cancel) {}
-            } message: {
-                let current = currentChoice == .cloud ? "Cloud" : "iPhone only"
-                Text("Your current choice (\(current)) stays selected after pairing. To switch, return to Settings → Complex requests, select Muse and tap Allow Muse.")
-            }
-            .alert("Allow Muse for complex requests?", isPresented: $confirmMuse) {
-                Button("Allow Muse") {
-                    guard !isActive, live.link.paired else { return }
-                    allowsMuse = true
-                    if live.assistant == .cloud { chooseAssistant(.apple) }
-                }
-                Button("Cancel", role: .cancel) {}
-            } message: { Text(Assistant.automaticDisclosure) }
-            switch currentChoice {
-            case .phone where configuringCloud:
-                Label("Cloud setup pending · Currently iPhone only", systemImage: "iphone")
-            case .muse where configuringCloud:
-                Label("Cloud setup pending · Currently using Muse", systemImage: "link")
-            case .phone:
-                Label(AppleAssistant.obstacle ?? "On this iPhone only", systemImage: AppleAssistant.obstacle == nil ? "iphone" : "exclamationmark.triangle")
-            case .muse:
-                Label("Using paired Muse", systemImage: "link")
-            case .cloud:
-                Label(CloudSettings.ready ? "Using " + CloudSettings.providerName : "Choose a provider",
-                      systemImage: "cloud")
-            }
-        } header: {
-            Text("Complex requests")
-        } footer: {
-            if configuringCloud || currentChoice == .cloud {
-                Text("Simple commands run on this iPhone. Save a provider below to use it for complex requests. Select iPhone to keep requests on this device.")
-            } else {
-                Text(Assistant.automaticDisclosure)
-            }
-        }
-        if configuringCloud || currentChoice == .cloud {
-            CloudSettings(useProvider: {
-                allowsMuse = false
-                chooseAssistant(.cloud)
-            }, removedProvider: {
-                if live.assistant == .cloud {
-                    allowsMuse = false
-                    chooseAssistant(.apple)
-                }
-            })
-            .disabled(isActive)
-        }
+    private var sessionStatus: String {
+        if live.isPaused { return "Paused. \(name) can’t hear you or see your screen." }
+        return "Sharing screen and microphone with \(name)"
     }
 
     var body: some View {
@@ -116,58 +30,42 @@ struct MuseSettings: View {
             Form {
                 if live.phase == .live {
                     Section {
-                        Label(live.isPaused ? "Paused. \(name) can’t hear you or see your screen." : live.assistant == .cloud ? CloudSettings.disclosure : isAutomatic ? (allowsMuse && live.link.paired ? "Automatic Mode · Muse enabled" : "On this iPhone only") : "Sharing screen and microphone with Muse",
-                              systemImage: "dot.radiowaves.left.and.right")
+                        Label(sessionStatus, systemImage: "dot.radiowaves.left.and.right")
                     }
                 }
-                if isAutomatic {
-                    automaticOptions
-                } else {
+                Section {
+                    MuseStylePicker(talk: live.talk)
+                } header: {
+                    Text("How Muse answers")
+                } footer: {
+                    Text(live.talk.style.explanation)
+                }
+                ListeningTimeoutSection(active: isActive)
+                ApprovalPreference(live: live) { enabled, transactions, extreme in
                     Section {
-                        MuseStylePicker(talk: live.talk)
+                        TransactionToggle(allowAll: enabled.wrappedValue, guided: live.autonomy == .guided, allowed: transactions)
+                            .disabled(isActive || !live.link.paired)
+                            .accessibilityIdentifier("muse.allowTransactions")
+                        ExtremeToggle(extreme: extreme, allowed: enabled.wrappedValue || transactions.wrappedValue,
+                                      guided: live.autonomy == .guided)
+                            .disabled(isActive || !live.link.paired)
+                            .accessibilityIdentifier("muse.extreme")
+                        Toggle("Auto-approve all Muse actions", isOn: enabled)
+                            .disabled(isActive || !live.link.paired)
+                            .accessibilityIdentifier("muse.autoApproveAll")
+                        if !enabled.wrappedValue || live.autonomy == .guided {
+                            Picker("Approval mode", selection: $live.autonomy) {
+                                ForEach(ActionAutonomy.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                            }
+                            .disabled(isActive)
+                            .accessibilityIdentifier("muse.autonomy")
+                        }
                     } header: {
-                        Text("How Muse answers")
+                        Text("Protection")
                     } footer: {
-                        Text(live.talk.style.explanation)
-                    }
-                }
-                if let voice = live.talk.appleVoice {
-                    Section {
-                        SpeakRepliesSwitch(speech: voice)
-                            .onChange(of: voice.enabled) { _, enabled in
-                                if enabled, live.talk.phase != .off { voice.begin() }
-                            }
-                    } footer: {
-                        Text("Inky reads replies aloud on this iPhone. The voice may need a one-time download. Longer replies stay available in text.")
-                    }
-                }
-                if !configuringCloud || currentChoice == .cloud {
-                    ApprovalPreference(live: live) { provider, enabled, transactions in
-                        Section {
-                            if let provider {
-                                TransactionToggle(allowAll: enabled.wrappedValue, guided: live.autonomy == .guided, allowed: transactions)
-                                    .disabled(isActive || (live.assistant == .muse && !live.link.paired))
-                                    .accessibilityIdentifier("muse.allowTransactions")
-                                Toggle("Auto-approve all " + provider + " actions", isOn: enabled)
-                                    .disabled(isActive || (live.assistant == .muse && !live.link.paired))
-                                    .accessibilityIdentifier("muse.autoApproveAll")
-                            }
-                            if !enabled.wrappedValue {
-                                Picker("Approval mode", selection: $live.autonomy) {
-                                    ForEach(ActionAutonomy.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                                }
-                                .disabled(isActive)
-                                .accessibilityIdentifier("muse.autonomy")
-                            }
-                        } header: {
-                            Text("Protection")
-                        } footer: {
-                            if let provider {
-                                Text("In Balanced or Hands-free mode, the first switch allows recognized Send, Buy and Delete buttons without asking. Auto-approve all also lets \(provider) tap unlabeled controls and perform other protected actions. Stop sharing to change these settings.")
-                            }
-                            if !enabled.wrappedValue {
-                                Text("Guided asks every time. Balanced allows navigation and Hands-free also allows routine edits. Other detected protected actions require approval. Open Inky to review each request, then return to the same screen. Detection can miss icons or unfamiliar labels.")
-                            }
+                        Text("Allow covers recognized Send, Buy and Delete buttons, including a verified Send icon beside a new draft. Extreme adds typing, Return, longer plans and more recognized actions such as submitting forms. Auto-approve all also permits unlabeled taps and other protected actions. Stop sharing to change settings.")
+                        if !enabled.wrappedValue {
+                            Text("Guided asks every time and turns off Extreme. With Extreme off, Balanced allows navigation and Hands-free also allows routine edits. Review requests in Inky. Detection can miss icons or unfamiliar labels.")
                         }
                     }
                 }
@@ -176,7 +74,7 @@ struct MuseSettings: View {
                         SettingLabel(title: "Phone control", icon: "iphone", color: .blue, disclosure: true)
                     }
                     .buttonStyle(.plain).disabled(isActive)
-                    if live.link.paired, live.assistant == .muse {
+                    if live.assistant == .muse, live.link.paired {
                         Button(action: pairAgain) {
                             SettingLabel(title: "Pair Muse again", icon: "link", color: .indigo, disclosure: true)
                         }
@@ -202,10 +100,6 @@ struct MuseSettings: View {
                         SettingLabel(title: "Test phone control", icon: "iphone.gen3.radiowaves.left.and.right", color: .blue, disclosure: true)
                     }
                     .buttonStyle(.plain).disabled(isActive || !phoneReady)
-                    NavigationLink { AppleTestView(live: live) } label: {
-                        SettingLabel(title: "Test Apple Intelligence", icon: "apple.intelligence", color: .purple)
-                    }
-                    .accessibilityIdentifier("apple.test")
                     NavigationLink { ScreenReadTestView(live: live) } label: {
                         SettingLabel(title: "Test screen reading", icon: "rectangle.and.text.magnifyingglass", color: .teal)
                     }
@@ -215,7 +109,7 @@ struct MuseSettings: View {
                 } footer: {
                     Text("Test screen capture and one tap inside Inky over the local VPN. No session is started.")
                 }
-                if live.link.paired, live.assistant == .muse {
+                if live.assistant == .muse, live.link.paired {
                     Section {
                         Button("Forget Muse", role: .destructive) { confirmForget = true }
                             .disabled(isActive).accessibilityIdentifier("muse.forget")
@@ -269,10 +163,43 @@ struct MuseStylePicker: View {
     }
 }
 
+extension Binding where Value == Bool {
+    func clearingExtreme(_ extreme: Binding<Bool>) -> Binding<Bool> {
+        Binding(get: { wrappedValue }, set: { value in
+            if !value { extreme.wrappedValue = false }
+            wrappedValue = value
+        })
+    }
+}
+
+struct ExtremeToggle: View {
+    @Binding var extreme: Bool
+    let allowed: Bool
+    var guided = false
+
+    var body: some View {
+        Toggle(isOn: allowed && !guided ? $extreme : .constant(false)) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Extreme").font(.subheadline.weight(.medium))
+                Text(guided ? "Choose Balanced or Hands-free first." :
+                     allowed ? "More actions can run without asking." : "Turn on Allow first.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            .multilineTextAlignment(.leading)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .toggleStyle(.switch)
+        .tint(.orange)
+        .disabled(!allowed || guided)
+    }
+}
+
 struct HomeTransactionControl: View {
     @Binding var allowed: Bool
+    @Binding var extreme: Bool
     let detail: String
     var locked = false
+    var guided = false
     let openSettings: () -> Void
 
     var body: some View {
@@ -296,6 +223,10 @@ struct HomeTransactionControl: View {
         }
         .frame(maxWidth: 340)
         .padding(.top, 12)
+        ExtremeToggle(extreme: $extreme, allowed: allowed, guided: guided)
+            .accessibilityIdentifier("home.extreme")
+            .padding(.leading, 48)
+            .frame(maxWidth: 340)
     }
 }
 
@@ -317,62 +248,20 @@ struct TransactionToggle: View {
     }
 }
 
-/// Keep both the notice and the settings switch bound to the same provider.
+/// The live controls reflect the permissions captured when the session started.
 struct ApprovalPreference<Content: View>: View {
     let live: MuseLive
-    @ViewBuilder let content: (String?, Binding<Bool>, Binding<Bool>) -> Content
-    @AppStorage("skymuse.cloud.provider") private var provider = ""
-    @AppStorage(Assistant.automaticSharingKey) private var allowsMuse = false
-
-    private var route: ActionApprovalRoute? {
-        switch live.assistant {
-        case .muse: .muse
-        case .apple: allowsMuse ? (live.link.paired ? .iphoneWithMuse : nil) : .iphone
-        case .cloud: CloudProvider(rawValue: provider).map(ActionApprovalRoute.cloud)
-        case .chatGPT: nil
-        }
-    }
+    @ViewBuilder let content: (Binding<Bool>, Binding<Bool>, Binding<Bool>) -> Content
+    @AppStorage(TransactionPermission.key(for: ActionApprovalRoute.muse.key)) private var transactions = false
+    @AppStorage(TransactionPermission.extremeKey(for: ActionApprovalRoute.muse.key)) private var extreme = false
 
     var body: some View {
-        if let route {
-            let name = switch route {
-            case .muse: "Muse"
-            case .iphone: "iPhone"
-            case .iphoneWithMuse: "iPhone + Muse"
-            case .cloud(let provider): provider.rawValue
-            }
-            if live.phase != .off {
-                content(name, .constant(live.sessionAutoApproval), .constant(live.sessionTransactionApproval))
-            } else {
-                StoredPreference(key: route.key, name: name, muse: live.assistant == .muse ? live : nil, content: content)
-                    .id(route.key)
-            }
+        if live.phase == .off {
+            content(Binding(get: { live.autoApproveAll }, set: { live.setAutoApproval($0) }),
+                    $transactions.clearingExtreme($extreme), $extreme)
         } else {
-            content(nil, .constant(false), .constant(false))
-        }
-    }
-
-    private struct StoredPreference: View {
-        @AppStorage var enabled: Bool
-        @AppStorage var transactions: Bool
-        let muse: MuseLive?
-        let name: String
-        let content: (String?, Binding<Bool>, Binding<Bool>) -> Content
-
-        init(key: String, name: String, muse: MuseLive?, content: @escaping (String?, Binding<Bool>, Binding<Bool>) -> Content) {
-            _enabled = AppStorage(wrappedValue: false, key)
-            _transactions = AppStorage(wrappedValue: false, TransactionPermission.key(for: key))
-            self.muse = muse
-            self.name = name
-            self.content = content
-        }
-
-        var body: some View {
-            if let muse {
-                content(name, Binding(get: { muse.autoApproveAll }, set: { muse.setAutoApproval($0) }), $transactions)
-            } else {
-                content(name, $enabled, $transactions)
-            }
+            content(.constant(live.sessionAutoApproval), .constant(live.sessionTransactionApproval),
+                    .constant(live.sessionExtremeApproval))
         }
     }
 }

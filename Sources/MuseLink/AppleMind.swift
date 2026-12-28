@@ -42,6 +42,13 @@ public enum AppleMind {
     }
 
     @Generable
+    struct CalculatorChoice {
+        @Guide(description: "One literal Calculator key, or unknown if there is not exactly one.",
+               .anyOf(["0","1","2","3","4","5","6","7","8","9","+","−","×","÷","=","AC","C","unknown"]))
+        var key: String
+    }
+
+    @Generable
     struct DigitChoice {
         @Guide(description: "The arithmetic expression in numbers and symbols.")
         var expression: String
@@ -121,7 +128,9 @@ public enum AppleMind {
     /// For questions about the world. It knows nothing about today.
     public static func tell(_ request: String) async throws -> String {
         try await LanguageModelSession(model: .default, instructions: """
-        Answer in one or two short sentences. You can't look anything up and don't know today's news, prices or times: if asked, say so.
+        Answer in one or two short sentences. For a calculation with supplied quantities, return just the final value and units. \
+        For a departure time subtract travel and any early arrival buffer. Add a per-person amount after dividing a shared total. \
+        You can't look anything up and don't know today's news, prices or times: if asked, say so.
         """).respond(to: request, options: GenerationOptions(samplingMode: .greedy, maximumResponseTokens: 150)).content
     }
 
@@ -129,6 +138,15 @@ public enum AppleMind {
     public static func next(_ request: String, screen: [String], done: [String]) async throws -> AppleMove {
         // A counted sequence already has a verified position. Resolve its one
         // remaining clause without offering 'finished', typing, or app changes.
+        if request.hasPrefix("Calculator key: "), done.isEmpty,
+           AppleCheck.visibleKeypad(screen, remaining: []) {
+            let choice = try await ask(String(request.dropFirst("Calculator key: ".count)), """
+            Convert exactly one spoken key to its Calculator symbol. A number word names one digit.
+            Addition is +, subtraction is −, multiplication is ×, division is ÷, equals is =.
+            Clear is C and all clear is AC. Do not compute a result. Use unknown if ambiguous.
+            """, CalculatorChoice.self)
+            return choice.key == "unknown" ? .impossible : .act(.tap(labels: [choice.key]))
+        }
         if let range = request.range(of: #"\nOnly resolve tap [0-9]+ of [0-9]+ now: "#, options: .regularExpression) {
             let clause = request[range.upperBound...]
             let instruction = String(clause.prefix(while: { $0 != "." }))

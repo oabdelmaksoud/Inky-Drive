@@ -528,7 +528,7 @@ struct SkydiveArrival: ViewModifier {
     let skip: Bool
     @Environment(\.scenePhase) private var phase
     @State private var start: Date?
-    @State private var finished = false
+    @Binding var finished: Bool
 
     private let impact = 1.42
     private var duration: Double { impact + Landing.duration }

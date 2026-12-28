@@ -1,3 +1,4 @@
+import AVFAudio
 import SwiftUI
 import UIKit
 import UserNotifications
@@ -19,9 +20,7 @@ enum MuseStyle: String, CaseIterable, Identifiable {
 /// An assistant's answers in text: saved locally, with a notification fallback when the Island is unavailable.
 @MainActor
 final class AssistantReplies {
-    static let cloud = AssistantReplies(name: "Cloud", folder: "CloudReplies")
     static let muse = AssistantReplies(name: "Muse", folder: "MuseReplies")
-    static let apple = AssistantReplies(name: Assistant.apple.name, folder: "AppleReplies")
 
     let inbox: ReplyInbox
     private let name: String
@@ -56,7 +55,7 @@ final class AssistantReplies {
         let content = UNMutableNotificationContent()
         content.title = name
         content.body = text
-        content.sound = .default
+        if !AVAudioSession.sharedInstance().isOtherAudioPlaying { content.sound = .default }
         // One at a time: a newer answer replaces the last. Without permission the list still has it.
         let request = UNNotificationRequest(identifier: id, content: content, trigger: nil)
         let current = generation

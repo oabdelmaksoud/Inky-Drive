@@ -1,6 +1,6 @@
 # Security and privacy in Inky
 
-Inky can share the contents of your screen and control your iPhone. Start with a harmless task, stay present and tap **Stop** in Inky when you finish. Silence alone does not end a session.
+Inky can share the contents of your screen and control your iPhone. Start with a harmless task, stay present and tap **Stop** in Inky when you finish. **Settings → Listening timeout** defaults to **Never**, so silence alone won’t end sharing unless you choose a timer.
 
 ## Before sharing
 
@@ -13,18 +13,16 @@ Inky can share the contents of your screen and control your iPhone. Start with a
 
 | Selected route | What to expect |
 | --- | --- |
-| On this iPhone only | Requests use local processing. Check that Muse assistance is disabled if you want this route alone. |
-| Muse or iPhone with Muse | The paired Muse service can receive speech and screen content. The conversation may appear in the Muse inbox. |
+| Muse | The paired Muse service can receive speech and screen content. The conversation may appear in the Muse inbox. |
 | ChatGPT | A live session shares the microphone and screen with OpenAI. |
-| Claude, Gemini, OpenAI API or OpenRouter | The selected provider and its model hosts can receive transcribed requests, visible text and completed steps. API charges may apply. |
 
-Review the [provider setup guide](cloud-and-control.md) before connecting a key. Removing a saved key from Inky does not revoke it at the provider.
+[Review the sharing and approval controls](cloud-and-control.md) before starting a session.
 
 ## Action permissions
 
-**Allow sending, buying and deleting** applies to recognized button labels. Detection can miss icons, unfamiliar wording and keyboard actions. ChatGPT can still request confirmation through OpenAI.
+**Allow sending, buying and deleting** relaxes local tap checks. Detection can miss icons, unfamiliar wording and keyboard actions. **Extreme** adds commands including form submission and editing keys. Both switches are specific to the selected assistant. Transactions, deletion and app permission changes can take effect without further review. ChatGPT can still request confirmation through OpenAI.
 
-For Muse, local and cloud control, **Guided** asks before each action. **Auto-approve all actions** is broader and can also permit unlabeled taps. Check the selected provider’s permissions before every session. Use Guided and leave automatic approval off when testing unfamiliar workflows.
+For Muse, **Guided** asks before each action. **Auto-approve all actions** is broader and can also permit unlabeled taps. Check the selected provider’s permissions before every session. Use Guided and leave automatic approval off when testing unfamiliar workflows.
 
 ## Report a vulnerability
 

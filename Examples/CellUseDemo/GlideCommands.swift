@@ -44,6 +44,43 @@ private func singleKeyPress(_ command: [String:Any]) -> Bool {
     return n == 1
 }
 
+// Live editing keys are kept outside PhoneAction so the supervised probe's
+// printable-only input policy and the standard ChatGPT decoder stay unchanged.
+enum LiveEditKey: Equatable {
+    case enter, backspace, tab, escape, left, right, up, down, selectAll, undo
+
+    init?(_ command: [String:Any], extreme: Bool) {
+        guard extreme, command["name"] == nil, command["text"] == nil else { return nil }
+        switch command["type"] as? String {
+        case "computer.press":
+            guard singleKeyPress(command), let key = command["key"] as? String else { return nil }
+            switch key.lowercased() {
+            case "return", "enter": self = .enter
+            case "delete", "backspace": self = .backspace
+            case "tab": self = .tab
+            case "esc", "escape": self = .escape
+            case "left", "arrowleft": self = .left
+            case "right", "arrowright": self = .right
+            case "up", "arrowup": self = .up
+            case "down", "arrowdown": self = .down
+            default: return nil
+            }
+        case "computer.hotkey":
+            guard command["key"] == nil, command["character"] == nil,
+                  command["repeat"] == nil, command["repeats"] == nil, command["count"] == nil,
+                  command["modifiers"] == nil || (command["modifiers"] as? [Any])?.isEmpty == true,
+                  let keys = command["keys"] as? [String], keys.count == 2,
+                  ["cmd","command"].contains(keys[0].lowercased()) else { return nil }
+            switch keys[1].lowercased() {
+            case "a": self = .selectAll
+            case "z": self = .undo
+            default: return nil
+            }
+        default: return nil
+        }
+    }
+}
+
 struct GlideCursor {
     let width: Int
     let height: Int
@@ -400,9 +437,10 @@ struct EditBarrier {
         focusAt = confirmed
     }
 
-    func blocks(_ command: [String:Any], arrival: Double) -> Bool {
+    func blocks(_ command: [String:Any], arrival: Double, extreme: Bool = false) -> Bool {
         let type = command["type"] as? String
         let typing = (type == "computer.text" && !QuickLaunch.reserved(command)) ||
+            (type == "computer.hotkey" && LiveEditKey(command,extreme:extreme) != nil) ||
             (type == "computer.press" && !GlideCursor.requestsHome(command) && QuickLaunch.parse(command) == nil)
         return typing && (rejectedAt != nil || arrival <= focusAt)
     }

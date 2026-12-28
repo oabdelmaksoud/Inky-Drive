@@ -10,5 +10,7 @@
 @property(nonatomic,readonly) NSUInteger deliveredFrames;
 @property(nonatomic,readonly) NSUInteger nonzeroFrames;
 @property(nonatomic,readonly) BOOL hasSignal;
+@property(nonatomic,readonly) BOOL voiceProcessingActive;
+@property(nonatomic) BOOL silenceOutput;
 @property(nonatomic,readonly) int32_t lastStatus;
 @end

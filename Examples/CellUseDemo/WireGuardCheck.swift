@@ -31,24 +31,17 @@ private enum ProbePackets {
 }
 
 struct WireGuardCheck: View {
-    private let modelOnly = ProcessInfo.processInfo.arguments.contains("--retry-free-steps")
     @State private var status = "Starting…"
-    @State private var model = "Checking OpenRouter Free…"
 
     var body: some View {
         VStack(spacing: 18) {
             Text("Inky diagnostics").font(.title2.bold())
-            if !modelOnly {
-                Text("Local WireGuard packets · 90 seconds")
-                Text(status).monospacedDigit()
-            }
-            Text(model)
-            Text("Simulated keypad. No VPN, screen sharing or phone actions.").font(.footnote)
-            Text("For phone control, iOS requires a signed VPN extension to route traffic to this iPhone. This diagnostic build cannot use another app’s VPN.").font(.footnote).foregroundStyle(.secondary)
+            Text("Local WireGuard packets · 90 seconds")
+            Text(status).monospacedDigit()
+            Text("No VPN, screen sharing or phone actions.").font(.footnote)
         }
         .padding().multilineTextAlignment(.center)
-        .task { if !modelOnly { await runPackets() } }
-        .task { await runModel() }
+        .task { await runPackets() }
     }
 
     private func runPackets() async {
@@ -75,42 +68,6 @@ struct WireGuardCheck: View {
             if (i + 1).isMultiple(of: 40) {
                 StartTrace.note("wgcheck seconds=\((i + 1) / 4) sent=\(sent) received=\(count)")
             }
-        }
-    }
-
-    private func runModel() async {
-        if modelOnly { StartTrace.note("wgcheck model retry") }
-        var steps = [MusePlan.Step](), cloud = 0, local = false
-        defer { StartTrace.note("wgcheck cloudSteps=\(cloud) local=\(local)") }
-        do {
-            guard let client = try CloudSettings.freeCheckClient() else {
-                model = "Select OpenRouter Free and allow requests."
-                StartTrace.note("wgcheck permission unavailable")
-                return
-            }
-            StartTrace.note("wgcheck permission granted")
-            let keypad = (0...9).map(String.init) + ["AC", "+"]
-            let work = AppleWork(screen: { keypad }, act: { plan in
-                steps += plan.steps
-                return .init(worked: true, problem: "", texts: keypad)
-            }, mind: client.mind, pause: { _ in }, note: { event in
-                switch event {
-                case .openRouterFreeStep: cloud += 1
-                case .localDigitFallback, .localDigitPlan: local = true
-                default: break
-                }
-            })
-            _ = try await work.run("In Calculator, tap the smallest even prime, then tap the square root of sixteen, then tap half of ten")
-            let expected: [MusePlan.Step] = [.open(names: ["Calculator"]), .tap(labels: ["2"]), .tap(labels: ["4"]), .tap(labels: ["5"])]
-            let passed = cloud == 3 && !local && steps == expected
-            model = passed ? "OpenRouter Free chose 2, 4, 5." : "Couldn’t verify all three steps."
-            StartTrace.note(passed ? "wgcheck model verified" : "wgcheck model mismatch")
-        } catch let error as CloudFailure {
-            model = error.localizedDescription
-            StartTrace.note("wgcheck model failure " + String(describing: error))
-        } catch {
-            model = "Model check interrupted."
-            StartTrace.note("wgcheck model interrupted")
         }
     }
 }

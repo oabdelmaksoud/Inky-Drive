@@ -23,7 +23,7 @@ import Testing
     }
 
     private func session(_ socket: Socket) -> MuseSession {
-        let session = MuseSession(host: "h", vm: "v", token: "t", node: "n", registered: {}, handler: { _, _ in .fail("") })
+        let session = MuseSession(host: "h", vm: "v", token: "t", node: "n", registered: {}, handlerAtReceipt: { nil })
         session.adopt(socket, MuseNoiseTransport(send: MuseCipherState(), recv: MuseCipherState()))
         return session
     }
@@ -31,6 +31,26 @@ import Testing
         for _ in 0..<100 where !socket.log.contains("closed") { try await Task.sleep(for: .milliseconds(50)) }
     }
     private let quiet = MuseVoiceHandlers(ready: {}, sound: { _ in }, interrupted: {}, ended: { _ in })
+
+    @Test func sessionForwardsEachReplyBoundaryBeforeItsAudio() throws {
+        let session = session(Socket())
+        defer { session.close() }
+        var events = [String]()
+        #expect(session.startVoice(MuseVoiceHandlers(
+            ready: {}, beginsSound: { events.append("new") }, sound: { _ in events.append("audio") },
+            interrupted: {}, ended: { _ in })))
+        let call = try #require(session.voice?.call)
+        let records = """
+        {"type":"hatch.voice.session","call_id":"\(call.id)"}
+        {"type":"response.audio.delta","delta":"AQI="}
+        {"type":"response.audio.delta","delta":"AQI="}
+        {"type":"response.done"}
+        {"type":"response.audio.delta","delta":"AQI="}
+
+        """
+        call.receive(.bodyChunk(MuseBodyChunk(data: Data(records.utf8), endBody: false)))
+        #expect(events == ["new", "audio", "audio", "new", "audio"])
+    }
 
     @Test func stoppingHangsUpBeforeTheConnectionCloses() async throws {
         let socket = Socket(), session = session(socket)

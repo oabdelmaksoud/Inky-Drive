@@ -96,7 +96,7 @@ public struct AppleWork {
     let display: () -> String?
     public enum Miss: Sendable {
         case page, screen, unclear, mapped, localDigitFallback, localDigitPlan, openRouterFreeStep
-        case tapPlanning, tapRejected, keypadMissing, digitMismatch
+        case tapPlanning, tapRejected, keypadMissing, digitMismatch, parsedKeys, keyConflict, everyday, calculation
         case displayVerified, displayMismatch, observationRetry
     }
 
@@ -130,6 +130,33 @@ public struct AppleWork {
 
     private func execute(_ request: String) async throws -> Result {
         try Task.checkCancellation()
+        if mind.onDevice {
+            if let keys = AppleKeySequence.parse(request) {
+                do { return .said(try await enterKeys(keys, request: request)) }
+                catch is Tired { return .said(Self.tired) }
+            }
+            if AppleEveryday.recognizes(request) {
+                note(.everyday)
+                do {
+                    let answer = try await patiently { try await mind.tell(request) }
+                    let checked = AppleEveryday.checked(answer, for: request)
+                    if checked != answer { note(.calculation) }
+                    return .said(checked)
+                } catch is Tired { return .said(Self.tired) }
+            }
+            let query = InkyRoutine.key(request)
+            if query.wholeMatch(of: #/what(?: is|’s|'s) the (?:current )?number (?:shown |displayed )?(?:in|on) (?:the )?(?:calculator|this screen)(?: divided by ([1-9]|two|three|four|five|six|seven|eight|nine))?/#) != nil {
+                let page = try await screen()
+                guard Self.visibleCalculatorKeypad(page), let value = display(), let number = Int(value) else {
+                    return .said("I couldn’t verify the current Calculator display.")
+                }
+                if query.contains("divided by "), let word = query.split(separator: " ").last,
+                   let divisor = Int(word) ?? ["zero","one","two","three","four","five","six","seven","eight","nine"].firstIndex(of: String(word)), divisor > 0 {
+                    return .said("Local calculation gives " + (Double(number) / Double(divisor)).formatted() + ".")
+                }
+                return .said("Calculator shows \(value).")
+            }
+        }
         if mind.onDevice, Self.isScreenCheck(request) {
             guard let check = AppleScreenCheck(request) else {
                 return .said("Name one app, then a page to tap, and end with a label to check.")
@@ -285,6 +312,116 @@ public struct AppleWork {
                 return .said(try await change(rest, texts, taps))
             }
         } catch is Tired { return .said(Self.tired) }
+    }
+
+    /// Parse the entire utterance first. Model proposals must agree with the
+    /// independent key names before any touch, including a leading Clear.
+    private func enterKeys(_ sequence: AppleKeySequence, request: String) async throws -> String {
+        guard case .keys(let keys) = sequence, let clauses = AppleKeySequence.clauses(request),
+              keys.count == clauses.count else {
+            note(.tapRejected)
+            return "I couldn’t verify the full sequence. Say each key after “tap”."
+        }
+        if keys.last == "=", keys.count > 1, !keys.contains(where: { ["+", "−", "×", "÷"].contains($0) }) {
+            note(.tapRejected)
+            return "I heard digits and equals, but no operator. Please say the operation again."
+        }
+        note(.parsedKeys)
+        var page: [String]
+        var initial: String?
+        if InkyRoutine.key(request).contains("calculator") {
+            let opened = try await act(MusePlan(steps: [.open(names: ["Calculator"])]))
+            guard opened.worked else { return "I couldn’t open Calculator." }
+            page = opened.texts
+            initial = opened.calculatorDisplay
+        } else {
+            page = try await screen()
+            initial = display()
+        }
+        let required = keys.filter { $0 != "C" && $0 != "AC" }
+        guard let ready = try await keypad(page, remaining: required[...]) else { return Self.missingKeypad }
+        for (index, clause) in clauses.enumerated() {
+            try Task.checkCancellation()
+            progress("Checking key \(index + 1) of \(keys.count)")
+            note(.tapPlanning)
+            let decision = try await patiently { try await mind.next("Calculator key: " + clause, ready, []) }
+            guard decision == .act(.tap(labels: [keys[index]])) else {
+                note(.keyConflict)
+                return "I couldn’t confirm key \(index + 1). I haven’t tapped anything."
+            }
+        }
+        var prefix = initial
+        let startsNewNumber = ready.contains("AC") && !ready.contains("C")
+        let result = Self.integerResult(keys, initial: initial)
+        var last: Outcome?
+        for (index, key) in keys.enumerated() {
+            progress("Key \(index + 1) of \(keys.count)")
+            let fresh = try await screen()
+            guard try await keypad(fresh, remaining: [key][...]) != nil else { return Self.missingKeypad }
+            if let prefix, display() != prefix {
+                let retried = try await observeAgain()
+                guard AppleCheck.visibleKeypad(retried, remaining: [key][...]), display() == prefix else {
+                    return displayFailure()
+                }
+            }
+            if index == 0, prefix == nil, key != "C" && key != "AC" {
+                guard let current = display() else { return displayFailure() }
+                prefix = current
+            }
+            let tap = MusePlan(steps: [.tap(labels: [key])], exactLabels: true, calculatorOnly: true)
+            let outcome = try await act(tap)
+            if isProtected(outcome) { return Self.protected }
+            guard outcome.worked, outcome.settled == true else { return Self.uncertain }
+            // A stable screen may still be the old one. Prove each digit
+            // while the result strip represents an integer. Once an operator
+            // appears the strip is an expression, so verify the final result.
+            if key == "AC" || key == "C" {
+                prefix = "0"
+            } else if key.first?.isNumber == true, let previous = prefix {
+                let expected = (previous == "0" || (index == 0 && startsNewNumber) ? "" : previous) + key
+                guard expected != previous else { return displayFailure() }
+                prefix = expected
+            } else {
+                prefix = nil
+            }
+            if let prefix, outcome.calculatorDisplay != prefix {
+                let retry = try await observeAgain()
+                guard Self.visibleCalculatorKeypad(retry), display() == prefix else { return displayFailure() }
+            }
+            last = outcome
+        }
+        if let result {
+            var actual = last?.calculatorDisplay
+            if actual == nil {
+                let latest = try await observeAgain()
+                guard Self.visibleCalculatorKeypad(latest) else { return Self.missingKeypad }
+                actual = display()
+            }
+            guard result == actual else { return displayFailure() }
+            note(.displayVerified)
+            return "Calculator shows \(result)."
+        }
+        return "I tapped \(keys.joined(separator: " ")). Check the screen."
+    }
+
+    /// Independent check for a single integer calculation. Never infer a
+    /// fraction, a rounded value or a chained operation from a partial read.
+    private static func integerResult(_ keys: [String], initial: String?) -> String? {
+        if keys == ["AC"] { return "0" }
+        guard keys.last == "=" else { return nil }
+        var expression = Array(keys.dropLast())
+        if expression.first == "AC" { expression.removeFirst() }
+        guard let index = expression.firstIndex(where: { ["+","−","×","÷"].contains($0) }),
+              let left = index == 0 ? initial : (initial == "0" || keys.first == "AC" ? expression[..<index].joined() : nil),
+              left.count <= 9, let a = Int(left), a >= 0,
+              let b = Int(expression[(index + 1)...].joined()), b >= 0 else { return nil }
+        switch expression[index] {
+        case "+": return String(a + b)
+        case "−" where a >= b: return String(a - b)
+        case "×": return String(a * b)
+        case "÷" where b != 0 && a.isMultiple(of: b): return String(a / b)
+        default: return nil
+        }
     }
 
     private func runCheck(_ check: AppleScreenCheck) async throws -> String {

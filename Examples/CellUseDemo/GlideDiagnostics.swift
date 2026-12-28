@@ -117,6 +117,9 @@ struct GlideReport: Codable, Sendable {
         var sustainedDigitalSilence: Bool?
         var inputMuted: Bool?
         var builtInInput: Bool?
+        var voiceProcessing: Bool?
+        var peakInputLevel: Int?
+        var mediaQuietStarts: Int?, mediaQuietEnds: Int?, quietReplies: Int?
         var recordingOnlySignal: Bool?
         var inputStatus: Int32?
         var audioPackets: Int?
@@ -352,12 +355,24 @@ struct GlideReport: Codable, Sendable {
         report.performance?.stallMs = total + duration
         report.performance?.longestStallMs = max(longest, duration)
     }
-    func route(muted: Bool, builtIn: Bool, recordingOnly: Bool, signal: Bool) {
+    func route(muted: Bool, builtIn: Bool, recordingOnly: Bool, signal: Bool, voiceProcessing: Bool = false) {
+        report.performance?.voiceProcessing = voiceProcessing
         if report.performance?.inputMuted != true { report.performance?.inputMuted = muted }
         report.performance?.builtInInput = builtIn
         if recordingOnly && report.performance?.recordingOnlySignal != true {
             report.performance?.recordingOnlySignal = signal
         }
+    }
+    /// Waveform.h packs five 20 ms levels below a sequence number. Store only
+    /// the call's maximum (0–8), never the sequence, individual readings or PCM.
+    func observeLevel(_ meter: UInt64) {
+        var peak = report.performance?.peakInputLevel ?? 0
+        if peak == 8 { return }
+        for index in 0..<5 {
+            let level = Int(meter >> (4 * index) & 0xf)
+            if level <= 8 { peak = max(peak, level) }
+        }
+        report.performance?.peakInputLevel = peak
     }
     func input(frames: Int, forwarded: Int, signal: Bool, status: Int32) {
         let prior = report.performance?.inputFrames ?? 0
@@ -376,6 +391,15 @@ struct GlideReport: Codable, Sendable {
         if let energy, energy.isFinite, report.performance?.signalDetected != true {
             report.performance?.signalDetected = energy > 0
         }
+    }
+    func mediaQuiet(_ active: Bool) {
+        let key: WritableKeyPath<GlideReport.Performance, Int?> = active ? \.mediaQuietStarts : \.mediaQuietEnds
+        let count = report.performance?[keyPath: key] ?? 0
+        report.performance?[keyPath: key] = count + 1
+    }
+    func quietReply() {
+        let count = report.performance?.quietReplies ?? 0
+        report.performance?.quietReplies = count + 1
     }
     func digitalSilence(_ silent: Bool) {
         report.performance?.sustainedDigitalSilence = silent

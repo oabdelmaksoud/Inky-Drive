@@ -3,7 +3,7 @@
 #import <AVFoundation/AVFoundation.h>
 #import <stdatomic.h>
 
-// RemoteIO converts the active hardware format to the mono PCM format agreed
+// The audio unit converts the active hardware format to the mono PCM format agreed
 // with WebRTC. All buffers and blocks are prepared before the first callback.
 enum { Rate = 48000, Capacity = 8192 };
 @implementation SkydiveAudio {
@@ -13,6 +13,8 @@ enum { Rate = 48000, Capacity = 8192 };
     RTCAudioDeviceGetPlayoutDataBlock _play;
     BOOL _inputReady, _outputReady;
     atomic_bool _recording, _playing, _sharing, _signal;
+    atomic_bool _voiceProcessing;
+    atomic_bool _silenceOutput;
     atomic_ulong _received, _sent, _nonzero;
     atomic_int _status;
     Waveform _wave;
@@ -51,8 +53,11 @@ static OSStatus capture(void *context, AudioUnitRenderActionFlags *flags,
 static OSStatus playback(void *context, AudioUnitRenderActionFlags *flags,
                          const AudioTimeStamp *time, UInt32 bus, UInt32 count, AudioBufferList *output) {
     __unsafe_unretained SkydiveAudio *d = (__bridge SkydiveAudio *)context;
-    if (atomic_load(&d->_sharing) && atomic_load(&d->_playing))
-        return d->_play(flags,time,bus,count,output);
+    if (atomic_load(&d->_sharing) && atomic_load(&d->_playing)) {
+        // Always drain incoming audio, even when muted. Never replay a backlog.
+        OSStatus status = d->_play(flags,time,bus,count,output);
+        if (!atomic_load(&d->_silenceOutput)) return status;
+    }
     for (UInt32 i=0;i<output->mNumberBuffers;i++)
         memset(output->mBuffers[i].mData,0,output->mBuffers[i].mDataByteSize);
     *flags |= kAudioUnitRenderAction_OutputIsSilence;
@@ -76,14 +81,24 @@ static OSStatus playback(void *context, AudioUnitRenderActionFlags *flags,
     }];
     @synchronized (self) {
         if (_delegate != delegate) { atomic_store(&_status,kAudioUnitErr_Uninitialized); return NO; }
-        return [self openUnit:delegate];
+        // Use Apple's echo reference for speaker playback. Keep RemoteIO for the
+        // measurement/record-only recovery route and devices that reject voice I/O.
+        AVAudioSession *audio = AVAudioSession.sharedInstance;
+        if ([audio.category isEqualToString:AVAudioSessionCategoryPlayAndRecord] &&
+            [audio.mode isEqualToString:AVAudioSessionModeVoiceChat]) {
+            if ([self openUnit:delegate voiceProcessing:YES]) return YES;
+            [self closeUnit];
+            atomic_store(&_status,0);
+        }
+        return [self openUnit:delegate voiceProcessing:NO];
     }
 }
-- (BOOL)openUnit:(id<RTCAudioDeviceDelegate>)delegate {
+- (BOOL)openUnit:(id<RTCAudioDeviceDelegate>)delegate voiceProcessing:(BOOL)process {
     _deliver = delegate.deliverRecordedData;
     _play = delegate.getPlayoutData;
     if (!_deliver || !_play) return NO;
-    AudioComponentDescription desc = {kAudioUnitType_Output,kAudioUnitSubType_RemoteIO,kAudioUnitManufacturer_Apple,0,0};
+    OSType subtype = process ? kAudioUnitSubType_VoiceProcessingIO : kAudioUnitSubType_RemoteIO;
+    AudioComponentDescription desc = {kAudioUnitType_Output,subtype,kAudioUnitManufacturer_Apple,0,0};
     AudioComponent component = AudioComponentFindNext(NULL,&desc);
     if (!component) return NO;
     AudioStreamBasicDescription format = { Rate,kAudioFormatLinearPCM,
@@ -93,6 +108,13 @@ static OSStatus playback(void *context, AudioUnitRenderActionFlags *flags,
     UInt32 enabled = 1, disabled = 0, maximum = Capacity;
     AURenderCallbackStruct in = {capture,(__bridge void *)self}, out = {playback,(__bridge void *)self};
     OSStatus result = AudioComponentInstanceNew(component,&_unit);
+    if (!result && process) {
+        AUVoiceIOOtherAudioDuckingConfiguration duck = {true,kAUVoiceIOOtherAudioDuckingLevelMax};
+        // Duck during speech, without changing system volume. Echo cancellation
+        // remains useful even on routes that do not support dynamic ducking.
+        AudioUnitSetProperty(_unit,kAUVoiceIOProperty_OtherAudioDuckingConfiguration,
+                             kAudioUnitScope_Global,0,&duck,sizeof(duck));
+    }
     if (!result) result = AudioUnitSetProperty(_unit,kAudioOutputUnitProperty_EnableIO,kAudioUnitScope_Input,1,&enabled,sizeof(enabled));
     if (!result) result = AudioUnitSetProperty(_unit,kAudioUnitProperty_StreamFormat,kAudioUnitScope_Output,1,&format,sizeof(format));
     if (!result && inputOnly) result = AudioUnitSetProperty(_unit,kAudioOutputUnitProperty_EnableIO,kAudioUnitScope_Output,0,&disabled,sizeof(disabled));
@@ -105,7 +127,8 @@ static OSStatus playback(void *context, AudioUnitRenderActionFlags *flags,
         atomic_store(&_sharing,true);
         result = AudioOutputUnitStart(_unit);
     }
-    if (result) { atomic_store(&_status,result); [self stopCapture]; }
+    if (result) { atomic_store(&_status,result); [self closeUnit]; }
+    else atomic_store(&_voiceProcessing,process);
     return result == noErr;
 }
 - (void)stopCapture {
@@ -113,6 +136,7 @@ static OSStatus playback(void *context, AudioUnitRenderActionFlags *flags,
 }
 - (void)closeUnit {
     atomic_store(&_sharing,false);
+    atomic_store(&_voiceProcessing,false);
     if (_unit) {
         AudioOutputUnitStop(_unit);
         AudioUnitUninitialize(_unit);
@@ -126,6 +150,9 @@ static OSStatus playback(void *context, AudioUnitRenderActionFlags *flags,
     memset(_pcm,0,sizeof(_pcm));
 }
 - (void)dealloc { [self stopCapture]; }
+- (BOOL)voiceProcessingActive { return atomic_load(&_voiceProcessing); }
+- (BOOL)silenceOutput { return atomic_load(&_silenceOutput); }
+- (void)setSilenceOutput:(BOOL)value { atomic_store(&_silenceOutput,value); }
 - (uint64_t)waveformSnapshot { return atomic_load_explicit(&_snapshot,memory_order_relaxed); }
 - (NSUInteger)inputFrames { return atomic_load(&_received); }
 - (NSUInteger)deliveredFrames { return atomic_load(&_sent); }

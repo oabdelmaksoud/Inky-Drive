@@ -22,16 +22,34 @@ for y in 0..<h {
     input.setFillColor(red:CGFloat(y%256)/255,green:0.4,blue:0.6,alpha:1)
     input.fill(CGRect(x:0,y:y,width:w,height:1))
 }
-let start = Date()
-let data = SharedScreenPNG.encode(input.makeImage()!)!
-let ms = Int(-start.timeIntervalSinceNow * 1000)
-let source = CGImageSourceCreateWithData(data as CFData, nil)!
-let decoded = CGImageSourceCreateImageAtIndex(source, 0, nil)!
-precondition(decoded.width == w && decoded.height == h)
-let output = surface()
-output.draw(decoded, in:CGRect(x:0,y:0,width:w,height:h))
-precondition(memcmp(input.data!,output.data!,w * h * 4) == 0)
-print("Shared PNG dimensions and exact pixels preserved, encoded in \(ms) ms")
+@MainActor func check(_ name: String) {
+    let image = input.makeImage()!
+    let start = Date()
+    let data = SharedScreenPNG.encode(image)!
+    let ms = Int(-start.timeIntervalSinceNow * 1000)
+    let source = CGImageSourceCreateWithData(data as CFData, nil)!
+    let decoded = CGImageSourceCreateImageAtIndex(source, 0, nil)!
+    precondition(decoded.width == w && decoded.height == h)
+    let output = surface()
+    output.draw(decoded, in:CGRect(x:0,y:0,width:w,height:h))
+    precondition(memcmp(input.data!,output.data!,w * h * 4) == 0)
+    print("Shared PNG \(name) dimensions and exact pixels preserved, encoded in \(ms) ms")
+}
+check("simple")
+// A full-width synthetic cover with gradients and deterministic fine grain.
+let pixels = input.data!.assumingMemoryBound(to: UInt32.self)
+var seed: UInt32 = 42
+for y in 350..<1650 {
+    for x in 0..<w {
+        seed = 1664525 &* seed &+ 1013904223
+        let red = UInt32(x*x/550 + y*2) & 255
+        let green = UInt32(y*y/430 + x) & 255
+        let blue = UInt32(y*3 + x/2) & 255
+        let grain = (seed >> 8) & 0x030303
+        pixels[y*w + x] = (0xff000000 | red | (green << 8) | (blue << 16)) ^ grain
+    }
+}
+check("artwork")
 SWIFT
-swiftc -swift-version 6 "$tmp/main.swift" -o "$tmp/check"
+swiftc -O -swift-version 6 "$tmp/main.swift" -o "$tmp/check"
 "$tmp/check"

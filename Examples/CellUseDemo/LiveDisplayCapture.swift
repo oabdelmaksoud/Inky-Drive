@@ -158,7 +158,27 @@ private func consumedSharedPNGs() -> UInt64
     var running: Bool { attempt.phase == .running && source?.isCapturing == true }
     var usable: Bool { attempt.ready(active: true, capturing: source?.isCapturing == true) }
 
+    private var preparingLive = false
+
+    func prepareForLiveSession() async throws {
+        preparingLive = true
+        try await open(deliver: { _, _ in }, onGap: {}, fail: {})
+    }
+
     func open(deliver: @escaping (CGImage, Date) -> Void, onGap: @escaping () -> Void, fail: @escaping () -> Void) async throws {
+        try Task.checkCancellation()
+        guard !closed else { throw CancellationError() }
+        if observing {
+            // Adopt exactly one already-approved stream. Earlier frames were discarded.
+            guard preparingLive, usable, UIApplication.shared.applicationState == .active else {
+                throw CancellationError()
+            }
+            preparingLive = false
+            self.fail = fail
+            self.onGap = onGap
+            self.deliver = deliver
+            return
+        }
         self.fail = fail
         self.onGap = onGap
         self.deliver = deliver
@@ -231,7 +251,7 @@ private func consumedSharedPNGs() -> UInt64
             config.height = Int(filter.contentRect.height * CGFloat(filter.pointPixelScale))
             // Leave time for PNG encoding inside the 180 ms budget, including
             // the last frame of an app transition before the screen goes idle.
-            let sink = LiveDisplayOutput(livePNG: observesSurface) { [weak self] image, date, displayed, terminal in
+            let sink = LiveDisplayOutput(livePNG: observesSurface || preparingLive) { [weak self] image, date, displayed, terminal in
                 guard let self, !self.closed else { return }
                 if terminal { self.abort(); return }
                 switch self.attempt.observe(complete: image != nil, at: date.timeIntervalSinceReferenceDate) {
@@ -368,8 +388,8 @@ private final class LiveDisplayOutput: NSObject, SCStreamOutput, SCStreamDelegat
     }
 }
 
-// Keep native geometry and lossless pixels. Evaluating all PNG row filters
-// for every screenshot can consume most of the 180 ms freshness budget.
+// A fixed Up filter turns similar rows of artwork into small differences
+// without trying every filter inside the 180 ms freshness budget.
 private enum SharedScreenPNG {
     nonisolated static func encode(_ image: CGImage) -> Data? {
         guard !Task.isCancelled, image.width > 0, image.height > 0,
@@ -378,7 +398,7 @@ private enum SharedScreenPNG {
         guard let destination = CGImageDestinationCreateWithData(bytes, UTType.png.identifier as CFString, 1, nil)
         else { return nil }
         let options = [kCGImagePropertyPNGDictionary: [
-            kCGImagePropertyPNGCompressionFilter: IMAGEIO_PNG_FILTER_NONE
+            kCGImagePropertyPNGCompressionFilter: IMAGEIO_PNG_FILTER_UP
         ]] as CFDictionary
         CGImageDestinationAddImage(destination, image, options)
         guard CGImageDestinationFinalize(destination), bytes.length <= 24 * 1024 * 1024 else { return nil }

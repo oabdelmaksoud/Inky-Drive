@@ -139,8 +139,11 @@ final class MuseConversation {
     static let unconfirmed = "Muse hasn’t confirmed what you said. Check whether it was done before you say it again."
     typealias Sent = (id: Int64, done: Task<Void, Error>)
     static let introduction = "This is a spoken request from the iPhone that is connected as \(MuseCatalog.displayName). "
-        + "When it is about something on the phone, do it there with that device's commands, starting at once. "
-        + "Do several steps in one phone.run plan when you can. Every action already returns the new screen's texts, so read the screen again only when a result is uncertain. "
+        + "For phone tasks, use that device's commands. " + MuseCatalog.actFirst + " " + MuseCatalog.replyGuidance + " "
+        + "Group routine steps in a phone.run plan up to max_plan_steps. Every action already returns the new screen's texts, so read the screen again only when a result is uncertain. "
+        + PlaybackGuidance.instructions + " "
+        + MuseCatalog.messaging + " "
+        + MuseCatalog.extreme + " "
         + "Answer briefly, in text. "
         + "The microphone stays open, so you also hear things that are not for you: people talking to each other, TV, music, noise, half a sentence. "
         + "Act only on a request that is clearly meant for you. For anything else use no commands and answer with exactly [skip] and nothing more. "

@@ -19,7 +19,11 @@ public struct MusePlan: Equatable, Sendable {
     public var steps: [Step]
     /// Local saved routines must never fall back to partial label matching.
     public internal(set) var exactLabels = false
-    static let maxSteps = 16
+    /// Bind this tap to a verified Calculator keypad, even after an app switch.
+    public internal(set) var calculatorOnly = false
+    /// Parsing enforces the wire ceiling. The phone checks its current session
+    /// limit before the first step, including after waiting in a command queue.
+    public static func maxSteps(extreme: Bool) -> Int { extreme ? 32 : 16 }
 }
 
 /// The text form of a plan. Labels are kept as written; they are folded only when they are compared with the screen.
@@ -48,7 +52,7 @@ enum PlanText {
         }
         guard ended else { throw planError(.missingEnd) }
         guard !steps.isEmpty else { throw planError(.empty) }
-        guard steps.count <= MusePlan.maxSteps else { throw planError(.tooManySteps) }
+        guard steps.count <= MusePlan.maxSteps(extreme: true) else { throw planError(.tooManySteps) }
         return MusePlan(steps: steps)
     }
 

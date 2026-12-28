@@ -3,6 +3,53 @@ import Testing
 @testable import MuseLink
 
 struct WandEvidenceTests {
+    private let digits = (0...9).map { digit in
+        MuseText(String(digit), CGRect(x: 0.1 + Double(digit % 3) * 0.24,
+                                       y: 0.5 + Double(digit / 3) * 0.1, width: 0.08, height: 0.04))
+    }
+    private let clear = MuseText("AC", CGRect(x: 0.33, y: 0.44, width: 0.1, height: 0.05))
+    private let divide = MuseText("÷", CGRect(x: 0.8, y: 0.44, width: 0.1, height: 0.05))
+
+    @Test func clearRequiresTheCurrentStateOfOneVerifiedKey() {
+        let c = MuseText("C", clear.box)
+        let keys = digits + [divide, clear]
+        #expect(WandEvidence.exactCalculatorButtons("AC", keys: []) == nil)
+        #expect(WandEvidence.exactCalculatorButtons("AC", keys: [clear]) == [])
+        #expect(WandEvidence.exactCalculatorButtons("Clear history", keys: keys) == nil)
+        #expect(WandEvidence.exactCalculatorButtons("C", keys: keys) == [])
+        #expect(WandEvidence.exactCalculatorButtons("AC", keys: keys + [c]) == [])
+        #expect(WandEvidence.exactCalculatorButtons("AC", keys: digits + [divide, c]) == [])
+        #expect(WandEvidence.exactCalculatorButtons("C", keys: digits + [divide, c]) == [c])
+        for name in ["AC", "аС", "A C", "all clear"] {
+            #expect(WandEvidence.exactCalculatorButtons(name, keys: keys) == [clear])
+        }
+    }
+
+    @Test func operatorNamesOnlyMatchVerifiedKeys() {
+        let keys = digits + [clear, divide]
+        for (symbol, name) in [("÷","division"), ("×","multiply"), ("−","minus"), ("+","add"), ("=","equals")] {
+            let key = MuseText(symbol, divide.box)
+            #expect(WandEvidence.exactCalculatorButtons(name, keys: digits + [clear, key]) == [key])
+        }
+        #expect(WandEvidence.exactCalculatorButtons("+", keys: keys) == [])
+        #expect(WandEvidence.exactCalculatorButtons("÷", keys: keys + [divide])?.count == 2)
+        #expect(WandEvidence.exactCalculatorButtons("6", keys: keys) == [digits[6]])
+    }
+
+    @Test func clearAndOperatorObservationsMergeOnlyOnTheSameKey() {
+        let keys = digits + [clear, divide]
+        let ocr = MuseText("AC", clear.box.offsetBy(dx: -0.01, dy: 0.002))
+        let named = MuseText("All Clear", clear.box)
+        let operatorName = MuseText("Divide", divide.box)
+        let elsewhere = MuseText("AC", clear.box.offsetBy(dx: 0, dy: -0.1))
+        let labels = [ocr, named, operatorName, elsewhere] + keys
+        let page = WandEvidence.planningLabels(labels, keys: keys)
+        #expect(page.filter { $0.text == "AC" } == [clear, elsewhere])
+        #expect(page.filter { $0.text == "÷" } == [divide])
+        #expect(!page.contains(named) && !page.contains(operatorName))
+        #expect(WandEvidence.planningLabels(labels, keys: []) == labels)
+    }
+
     @Test func requiresIndependentAnchors() {
         #expect(WandEvidence.confirmsSettings(["Settings","General","Cellular","Bluetooth"]))
         #expect(WandEvidence.confirmsSettings(["General","About","Software Update","iPhone Storage"]))
@@ -20,11 +67,7 @@ struct WandEvidenceTests {
     }
 
     @Test func onlySameButtonReadingsCollapse() {
-        let keys: [MuseText] = (0...9).map { digit in
-            let x = 0.1 + Double(digit % 3) * 0.24
-            let y = 0.5 + Double(digit / 3) * 0.1
-            return MuseText(String(digit), CGRect(x: x, y: y, width: 0.08, height: 0.04))
-        }
+        let keys = digits
         let duplicate = MuseText("5", keys[5].box.offsetBy(dx: 0.012, dy: -0.007))
         let other = MuseText("5", keys[5].box.offsetBy(dx: 0, dy: 0.12))
         let display = MuseText("5", CGRect(x: 0.75, y: 0.29, width: 0.1, height: 0.05))

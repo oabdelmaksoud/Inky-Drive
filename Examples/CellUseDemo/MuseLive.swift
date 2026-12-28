@@ -4,15 +4,12 @@ import MuseLink
 import Observation
 import UIKit
 
-/// One session with Muse or Apple: the paired phone, screen sharing and the assistant, started and stopped together.
+/// The paired phone, screen sharing and Muse start and stop together.
 @MainActor @Observable final class MuseLive {
     enum Phase { case off, preparing, live }
 
     let assistant: Assistant
-    /// Shared with Automatic only for the duration of a routed request.
     let link: MuseLink
-    /// Automatic uses local speech recognition and the on-device command path.
-    let apple: AppleAssistant?
     let talk: MuseTalk
     private(set) var phase = Phase.off
     private(set) var message = ""
@@ -20,6 +17,14 @@ import UIKit
     static let autoApprovalKey = ActionApprovalRoute.muse.key
     private var sessionApproval: SessionApproval?
     private var transactionApproval: SessionApproval?
+    private var extremeApproval: SessionApproval?
+    private var currentExtremeKey: String? {
+        currentApprovalKey.map { TransactionPermission.extremeKey(for: $0) }
+    }
+    var sessionExtremeApproval: Bool {
+        autonomy != .guided && (sessionTransactionApproval || sessionAutoApproval) &&
+        extremeApproval?.allows(key: currentExtremeKey, generation: link.pairingGeneration) == true
+    }
     private var currentTransactionKey: String? {
         currentApprovalKey.map { TransactionPermission.key(for: $0) }
     }
@@ -30,21 +35,8 @@ import UIKit
         sessionApproval?.allows(key: currentApprovalKey, generation: link.pairingGeneration) == true
     }
 
-    static func approvalKey(for assistant: Assistant, provider: CloudProvider?, allowsMuse: Bool) -> String? {
-        switch assistant {
-        case .muse: autoApprovalKey
-        case .apple: allowsMuse ? ActionApprovalRoute.iphoneWithMuse.key : ActionApprovalRoute.iphone.key
-        case .cloud: provider.map { ActionApprovalRoute.cloud($0).key }
-        case .chatGPT: nil
-        }
-    }
-
     private var currentApprovalKey: String? {
-        let allowsMuse = UserDefaults.standard.bool(forKey: Assistant.automaticSharingKey)
-        if assistant == .muse || (assistant == .apple && allowsMuse) {
-            guard link.paired else { return nil }
-        }
-        return Self.approvalKey(for: assistant, provider: CloudSettings.selected, allowsMuse: allowsMuse)
+        assistant == .muse && link.paired ? Self.autoApprovalKey : nil
     }
 
     private(set) var autoApproveAll = false
@@ -53,11 +45,17 @@ import UIKit
         guard assistant == .muse, phase == .off, !enabled || link.paired else { return }
         autoApproveAll = enabled
         UserDefaults.standard.set(enabled, forKey: Self.autoApprovalKey)
+        if !enabled && !UserDefaults.standard.bool(forKey: TransactionPermission.key(for: Self.autoApprovalKey)) {
+            UserDefaults.standard.removeObject(forKey: TransactionPermission.extremeKey(for: Self.autoApprovalKey))
+        }
     }
 
     var autonomy: ActionAutonomy {
         didSet {
             UserDefaults.standard.set(autonomy.rawValue, forKey: Self.autonomyKey(assistant))
+            if autonomy == .guided && assistant == .muse {
+                UserDefaults.standard.removeObject(forKey: TransactionPermission.extremeKey(for: Self.autoApprovalKey))
+            }
             phone?.autonomy = autonomy
             pending = nil
         }
@@ -126,9 +124,7 @@ import UIKit
         self.assistant = assistant
         let times = MuseTimes()
         link = MuseLink()
-        apple = assistant != .muse ? AppleAssistant(times: times, muse: link, cloud: assistant == .cloud) : nil
-        talk = MuseTalk(link: apple ?? link, assistant: assistant, times: times)
-        // Allowed for each on its own: one that makes more mistakes must not inherit it.
+        talk = MuseTalk(link: link, assistant: assistant, times: times)
         autonomy = UserDefaults.standard.string(forKey: Self.autonomyKey(assistant)).flatMap(ActionAutonomy.init(rawValue:)) ?? .balanced
         if assistant == .muse, link.paired {
             #if DEBUG
@@ -145,54 +141,47 @@ import UIKit
 
     private func bind(_ device: DeviceSession, model: ProbeModel, capture: LiveDisplayCapture) {
         let approval = sessionApproval
-        let phone = MusePhone(model: model, device: device, times: talk.times, apple: apple != nil,
-                              onDevice: assistant == .apple, autoApproveAll: approval != nil,
+        let phone = MusePhone(model: model, device: device, times: talk.times,
+                              autoApproveAll: approval != nil,
                               allowsTransactions: { [weak self] in self?.sessionTransactionApproval == true },
+                              allowsExtreme: { [weak self] in self?.sessionExtremeApproval == true },
                               sharing: { [weak capture] in capture?.usable == true },
-                              upload: { [weak self] jpeg, path in await self?.link.upload(jpeg, to: path) ?? false })
+                              upload: { [weak self] jpeg, path in
+                                  guard let self else { return false }
+                                  return await link.upload(jpeg, to: path)
+                              })
         self.phone = phone
-        if assistant == .apple {
-            phone.fenceInput = { [weak capture] in capture?.fenceWandInput() }
-        }
         phone.autonomy = autonomy
         phone.isPaused = isPaused
         phone.approve = { [weak self, weak phone] action, returnToApp, deadline in
             guard let self, let phone, self.phone === phone else { throw CancellationError() }
             try await self.ask(action, returnToApp: returnToApp, until: deadline)
         }
-        let handle: @MainActor @Sendable (MuseCommand, Double) async -> MuseReply = { [weak self, weak phone] command, seconds in
+        link.onCommand = { [weak self, weak phone] command, seconds in
             guard let self, let phone, self.phone === phone, !Task.isCancelled else { return .fail("the session has ended") }
             if let approval, !approval.allows(key: currentApprovalKey, generation: link.pairingGeneration) {
                 return .fail("Approval settings changed. Restart sharing.")
             }
             if command != .health { talk.noteCommand() }
-            if apple == nil && command != .health && !isPaused { talk.activity.showProgress("Working") }
+            if command != .health && !isPaused { talk.activity.showProgress("Working") }
             return await phone.handle(command, within: seconds)
         }
-        if let apple { apple.onCommand = handle } else { link.onCommand = handle }
     }
 
     static func autonomyKey(_ assistant: Assistant) -> String {
         "skymuse.autonomy." + assistant.rawValue
     }
 
-    var isReady: Bool {
-        if assistant == .cloud { return CloudSettings.ready }
-        return apple == nil ? link.paired : AppleAssistant.obstacle == nil
-    }
-    var linkState: MuseLink.State { apple?.state ?? link.state }
-
-    #if DEBUG
-    var orderedTrial: Bool {
-        assistant == .apple && InkyTrial.current != nil &&
-            !UserDefaults.standard.bool(forKey: Assistant.automaticSharingKey)
-    }
-    #endif
+    var isReady: Bool { assistant == .muse && link.paired }
+    var linkState: MuseLink.State { link.state }
 
     func start(_ model: ProbeModel, confirmSwitch: @escaping @MainActor () async -> Bool) {
         guard phase == .off, isReady else { return }
         sessionApproval = SessionApproval(key: currentApprovalKey, generation: link.pairingGeneration)
         transactionApproval = SessionApproval(key: currentTransactionKey, generation: link.pairingGeneration)
+        if autonomy != .guided && (sessionTransactionApproval || sessionAutoApproval) {
+            extremeApproval = SessionApproval(key: currentExtremeKey, generation: link.pairingGeneration)
+        }
         if !startedOffline { OfflineLaunch.shared.userStarted() }
         phase = .preparing
         talk.prepareReport()
@@ -203,7 +192,10 @@ import UIKit
         self.model = model
         work = Task { [weak self] in
             do { try await self?.run(model, confirmSwitch) }
-            catch {
+            catch is ParallelStartup.PickerDismissed {
+                guard !Task.isCancelled else { return }
+                self?.stop("Screen sharing didn’t start. Tap Start sharing, then approve sharing the entire screen.", cause: .startup)
+            } catch {
                 guard !Task.isCancelled else { return }
                 if await self?.offersOfflineStart(after: error, model) == true { return }
                 // Cancelled while the path was checked: a newer attempt may be running.
@@ -213,17 +205,31 @@ import UIKit
         }
     }
 
-    private func run(_ model: ProbeModel, _ confirmSwitch: @MainActor () async -> Bool) async throws {
-        try await model.restorePhone(confirmSwitch: confirmSwitch)
-        try Task.checkCancellation()
-        guard model.readyToStream, var device = model.session else { throw GlideError("Inky couldn’t read your screen.") }
+    private func run(_ model: ProbeModel, _ confirmSwitch: @escaping @MainActor () async -> Bool) async throws {
+        let startup = ParallelStartup()
+        // Register the transport while the picker and phone are starting. Voice,
+        // screen uploads and phone actions stay unavailable until both are ready.
+        link.onCommand = nil
+        let capture = try await startup.prepare(model, confirmSwitch: confirmSwitch, onRouteReady: { [weak self] in
+            guard let self, self.phase == .preparing, !Task.isCancelled else { return }
+            StartTrace.note("muse preparing connection")
+            self.link.connect()
+        })
+        guard !Task.isCancelled, phase == .preparing else {
+            capture.close()
+            throw CancellationError()
+        }
+        guard isReady, model.readyToStream, var device = model.session else {
+            capture.close()
+            if case .rejected(let reason) = linkState { throw GlideError(reason) }
+            throw GlideError("Inky couldn’t read your screen.")
+        }
         clearVerificationFailure()
         let route = model.localConnection.manualStartGeneration
-        let capture = LiveDisplayCapture()
         self.capture = capture
         // Let approved display frames race slow paired stills. The paired session
         // still validates foreground, geometry and touch readiness before use.
-        if assistant == .muse || assistant == .cloud || assistant == .apple { capture.enableWandFrames(talk.times) }
+        if assistant != .chatGPT { capture.enableWandFrames(talk.times) }
         do {
             try await capture.open(deliver: { _, _ in }, onGap: {},
                                    fail: { [weak self] in self?.stop("Screen sharing ended.", cause: .sharingEnded) })
@@ -232,7 +238,7 @@ import UIKit
             throw GlideError("Screen sharing didn’t start. Tap Start sharing, then approve sharing the entire screen.")
         }
         try Task.checkCancellation()
-        guard model.session?.id == device.id else { throw GlideError("Phone control disconnected.") }
+        guard model.session?.id == device.id, capture.usable else { throw GlideError("Phone control disconnected.") }
         // Before the owner can leave the app: the microphone can't be opened from behind another one.
         await talk.start()
         try Task.checkCancellation()
@@ -240,7 +246,7 @@ import UIKit
             await assistant.replies.requestNotifications()
             try Task.checkCancellation()
         }
-        guard model.session?.id == device.id, capture.usable else { throw GlideError("Screen sharing or phone control stopped. Tap Start sharing to try again.") }
+        guard isReady, model.session?.id == device.id, capture.usable else { throw GlideError("Screen sharing or phone control stopped. Tap Start sharing to try again.") }
         bind(device, model: model, capture: capture)
         phase = .live
         capture.publishWandFrames(!isPaused)
@@ -248,7 +254,8 @@ import UIKit
         // While this is set the phone connection skips its development checks of every picture.
         let (signals, signal) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
         model.liveFrameSignal = signal
-        if let apple { apple.connect() } else { link.connect() }
+        StartTrace.note("muse phone ready connected=\(link.state == .connected)")
+        talk.tick()
         let watch = Task {
             while !Task.isCancelled {
                 signal.yield(())
@@ -258,26 +265,10 @@ import UIKit
         defer { watch.cancel() }
         var troubledTicks = 0
         var waitingForTouch = false
-        #if DEBUG
-        let trialStart = ContinuousClock.now
-        var trialPhase = 0
-        var trialFinished: ContinuousClock.Instant?
-        #endif
-        #if DEBUG && SKYMUSE_WG_CHECK
-        var testPending = assistant == .cloud && ProcessInfo.processInfo.arguments.contains("--check-wifi-live")
-        let testDeadline = ContinuousClock.now + .seconds(20)
-        #endif
         dropouts = MuseDropouts(times: talk.times)
         for await _ in signals {
             guard !Task.isCancelled else { return }
             if model.session?.id != device.id {
-                #if DEBUG && SKYMUSE_WG_CHECK
-                if ProcessInfo.processInfo.arguments.contains("--check-wifi-live") {
-                    StartTrace.note("directcheck live session disconnected")
-                    stop("Direct Wi-Fi disconnected.", cause: .phoneDisconnected)
-                    return
-                }
-                #endif
                 let started = ContinuousClock.now
                 recoveringPhone = true
                 capture.publishWandFrames(false)
@@ -286,7 +277,6 @@ import UIKit
                 phone?.cancel()
                 phone = nil
                 link.onCommand = nil
-                apple?.onCommand = nil
                 talk.noteTrouble(.phone)
                 talk.suspendForPhoneRecovery()
                 link.disconnect()
@@ -295,7 +285,7 @@ import UIKit
                 }
                 guard !Task.isCancelled, phase == .live, self.capture === capture else { return }
                 guard !talk.sharingExpired else {
-                    stop("Sharing ended after two minutes of inactivity.", cause: .inactivity)
+                    stop("Sharing ended due to inactivity.", cause: .inactivity)
                     return
                 }
                 guard capture.running else {
@@ -315,58 +305,14 @@ import UIKit
                 recoveringPhone = false
                 capture.publishWandFrames(!isPaused)
                 talk.times.add("phone reconnected", since: started)
-                if apple == nil { link.connect() }
+                link.connect()
                 talk.resumeAfterPhoneRecovery(paused: isPaused)
             }
             if talk.sharingExpired {
-                stop("Sharing ended after two minutes of inactivity.", cause: .inactivity)
+                stop("Sharing ended due to inactivity.", cause: .inactivity)
                 return
             }
             talk.tick()
-            #if DEBUG
-            // Runs only after the normal picker and readiness checks complete.
-            if orderedTrial, let trial = InkyTrial.current, let apple {
-                guard !isPaused, !sessionAutoApproval, !sessionTransactionApproval, pending == nil,
-                      talk.times.steps["hearing"] == nil, trialStart.duration(to: .now) < .seconds(85) else {
-                    stop("Device check stopped.")
-                    return
-                }
-                if let trialFinished {
-                    if trialFinished.duration(to: .now) >= .seconds(5) {
-                        stop("Device check ended.")
-                        return
-                    }
-                } else if talk.phase == .on, capture.usable, model.inputReady, !apple.isWorking {
-                    switch trialPhase {
-                    case 0:
-                        if apple.checkSequence(trial) { trialPhase = 1 }
-                    case 1:
-                        let checked = trial == .navigation ? talk.times.steps["step see"]?.count == 2
-                            : talk.times.steps["display verified"]?.count == 1
-                        guard checked else {
-                            trialFinished = .now
-                            continue
-                        }
-                        if apple.checkSequence(trial, followUp: true) { trialPhase = 2 }
-                    default:
-                        if trial.verifiedRecall(talk.reply, taps: talk.times.steps["step tap"]?.count ?? 0) {
-                            talk.times.add("trial recall verified", 0)
-                        }
-                        trialFinished = .now
-                    }
-                }
-            }
-            #endif
-            #if DEBUG && SKYMUSE_WG_CHECK
-            if testPending {
-                if phase != .live || isPaused || Task.isCancelled || !capture.running || ContinuousClock.now >= testDeadline {
-                    testPending = false
-                    StartTrace.note("directcheck command cancelled")
-                } else if let apple, talk.phase == .on, capture.usable, phone != nil, model.readyToStream {
-                    testPending = !apple.checkLiveCalculator()
-                }
-            }
-            #endif
             // The native ready event can arrive just after its frame. Wake this
             // loop immediately instead of waiting for the next frame or watchdog.
             if model.inputReady { waitingForTouch = false }
@@ -487,16 +433,7 @@ import UIKit
                 guard !Task.isCancelled, offlineStep == step, model.readyToStream, CellularStartup.isFrontmost else { throw CancellationError() }
                 clearVerificationFailure()
                 StartTrace.note("connected offline: \(model.startState)")
-                // A paired Automatic session needs the cellular shortcut to finish restoring data.
-                // Local-only sessions can remain offline.
-                if step != .pauseOfflineOnly && assistant == .apple && !(link.paired && UserDefaults.standard.bool(forKey: Assistant.automaticSharingKey)) {
-                    offlineProgress = nil
-                    offlineStep = nil
-                    startedOffline = true
-                    start(model) { false }
-                } else {
-                    offlineStep = .resume
-                }
+                offlineStep = .resume
             } catch {
                 guard !Task.isCancelled else { return }
                 StartTrace.note("offline connect failed: \(StartTrace.kind(error))")
@@ -532,13 +469,13 @@ import UIKit
         phase = .off
         sessionApproval = nil
         transactionApproval = nil
+        extremeApproval = nil
         recoveringPhone = false
         message = reason
         dropouts?.finish()
         dropouts = nil
         talk.stop(cause)
-        if apple != nil { InkyLibrary.shared.finish() }
-        apple?.disconnect()
+        link.onCommand = nil
         link.disconnect()
         phone?.cancel()
         phone = nil
