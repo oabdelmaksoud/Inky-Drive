@@ -1,6 +1,9 @@
 include:
   - project-skymuse-base.yml
 name: SkyMuseVPN
+options:
+  # Xcode copies this folder even when no device-specific shortcut is bundled.
+  preGenCommand: mkdir -p .build/cellular
 targets:
   CellUseDemo:
     sources:

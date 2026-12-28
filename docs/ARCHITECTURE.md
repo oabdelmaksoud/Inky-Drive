@@ -21,6 +21,7 @@ flowchart TD
 
 ## Session paths
 
+- [ParallelStartup](../Examples/CellUseDemo/ParallelStartup.swift) coordinates the screen sharing prompt, phone connection and assistant preparation. Before passing the capture to the assistant, it checks that the phone session and network route still match and that the app is in the foreground.
 - [GlideLive](../Examples/CellUseDemo/GlideLive.swift) connects ChatGPT over WebRTC. It tracks the active screen, sends frames and checks for a visible response to an action. Local button protection and OpenAI confirmation checks are separate.
 - [MuseLive](../Examples/CellUseDemo/MuseLive.swift) owns the Muse session lifecycle. [MusePhone](../Examples/CellUseDemo/MusePhone.swift) handles commands, screen reading and action review. [MuseLink](../Sources/MuseLink) contains pairing, message handling, action planning and provider logic.
 - [CellUse](../Sources/CellUse) defines phone actions and delivery checks. [CellUseRuntime](../Runtime/Sources/CellUseRuntime) connects those operations to Device Hub. The [packet tunnel extension](../Templates/EmbeddedTunnel) uses [CellUseTunnel](../Sources/CellUseTunnel).

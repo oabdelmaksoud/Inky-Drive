@@ -1,47 +1,43 @@
-# macOS / Xcode
+# Generated projects and build products
 .DS_Store
 *.xcuserstate
 xcuserdata/
 DerivedData/
 build/
+.build/
+.swiftpm/
+Package.resolved
+*.xcodeproj/
+*.ipa
+*.xcarchive/
+*.xcdistributionlogs/
+*.xcresult/
+__pycache__/
+*.pyc
 
-# Secrets — never commit pairing material or tokens
+# Local configuration, signing and pairing
+Config/Local.xcconfig
 Config/*.local.xcconfig
 Config/local.env
 Config/muse-pairing.json
-*.env
-
-# From skydive-ios
-.build/
-.swiftpm/
-Runtime/.build/
-Runtime/.swiftpm/
-Runtime/Package.resolved
-Package.resolved
-DerivedData/
-*.xcodeproj/
-Config/Local.xcconfig
-*.ipa
-*.xcarchive/
 *.mobileprovision
 *.mobiledevicepairing
 *.p12
 *.p8
-__pycache__/
-.DS_Store
-*.log
-*.xcuserstate
-xcuserdata/
+*.env
 .env
 .env.*
 *.pem
 *.key
 *.pfx
+
+# Device diagnostics
+*.log
 last-run.json
+last-voice.json
+start-trace.json
 
 # Local agent notes and device-only setup material
 .omc/
 .remember/
 docs/superpowers/specs/2026-12-25-muse-port-design.md
-*.xcdistributionlogs/
-*.xcresult/

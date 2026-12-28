@@ -23,9 +23,10 @@ xcodebuild -resolvePackageDependencies -project CellUseDemo.xcodeproj -scheme Ce
 xcodebuild -project CellUseDemo.xcodeproj -scheme CellUseDemo \
   -skipMacroValidation \
   -configuration Debug -destination 'generic/platform=iOS' \
-  -derivedDataPath .build/DerivedData CODE_SIGNING_ALLOWED=NO build
+  -derivedDataPath .build/DerivedData CODE_SIGNING_ALLOWED=NO \
+  PROBE_BUNDLE_ID=com.example.inky PROBE_TEAM= SKYPHONE_MIXPANEL_TOKEN= SKYPHONE_REVIEW_CODE= build
 echo 'Unsigned device app: .build/DerivedData/Build/Products/Debug-iphoneos/CellUseDemo.app'
-python3 Scripts/package-unsigned.py
+python3 Scripts/package-unsigned.py --omit-cellular
 echo 'For installation, open CellUseDemo.xcodeproj and select your signing team and connected iPhone.'
 # Run integration tests after packaging so a failed host-only diagnostic can be
 # investigated on the phone. Failure still fails this script and the CI job.

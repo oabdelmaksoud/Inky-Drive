@@ -114,4 +114,4 @@ SOFTWARE.
 
 ## Inky interface artwork
 
-The app and its screenshots include provider marks and character artwork. MuseReference, MuseWave and IslandMuse represent Muse. ClaudeStill and IslandClaude depict the Claude Code character. SkyMuseOriginal and IslandChatGPT use the earlier SkyMuse mark for the ChatGPT session. Provider names and marks identify the selected integration. Their use does not imply endorsement or grant rights to reuse the artwork under the source code license. Review the relevant rights before redistribution.
+The app and its screenshots include provider marks and character artwork. MuseReference and IslandMuse represent Muse. IslandClaude depicts the Claude Code character. SkyMuseOriginal and IslandChatGPT use the earlier SkyMuse mark for the ChatGPT session. Provider names and marks identify the selected integration. Their use does not imply endorsement or grant rights to reuse the artwork under the source code license. Review the relevant rights before redistribution.

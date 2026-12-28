@@ -95,7 +95,7 @@ struct SkydiveBloom: View {
     let listening: Bool
     let visible: Bool
     enum Artwork: String {
-        case bloom = "SkyMuse", muse = "Muse", claude = "Clawd", inky = "Inky"
+        case bloom = "SkyMuse", muse = "Muse", inky = "Inky"
     }
     let artwork: Artwork
     let idle: Bool
@@ -128,10 +128,7 @@ struct SkydiveBloom: View {
 
     var body: some View {
         Group {
-            if artwork == .claude {
-                Image("ClaudeStill").resizable().scaledToFit()
-                    .frame(width: size, height: size)
-            } else if artwork == .bloom {
+            if artwork == .bloom {
                 if fallback {
                     Image("SkyMuseOriginal").resizable().scaledToFit()
                         .frame(width: size, height: size)
@@ -164,7 +161,7 @@ struct SkydiveBloom: View {
         .accessibilityLabel(Text(artwork.rawValue))
         .accessibilityAddTraits(.isImage)
         .accessibilityIdentifier("skydive.orb")
-        .allowsHitTesting(canMove && (artwork == .muse ? idle : artwork != .claude && !fallback))
+        .allowsHitTesting(canMove && (artwork == .muse ? idle : !fallback))
     }
 }
 

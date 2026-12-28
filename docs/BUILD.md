@@ -45,6 +45,8 @@ Keep the local configuration, signing material, pairing records and provider key
 
 ## 3. Generate and run
 
+The current project creates the empty `.build/cellular` folder during generation. If you downloaded the original [build 173 source archive](https://github.com/oabdelmaksoud/Inky-Drive/releases/tag/v0.30.0), run `mkdir -p .build/cellular` first. Xcode expects the folder even when you skip the optional shortcut.
+
 ```sh
 xcodegen generate --spec project-skymuse-vpn.yml
 open SkyMuseVPN.xcodeproj
@@ -72,16 +74,30 @@ xcodegen generate --spec project-skymuse-vpn.yml
 
 Rebuild the app in Xcode. The shortcut is specific to the signing team and bundle ID, and installation still needs approval on the phone.
 
+## Unsigned developer archive
+
+For a generic debug build, run `bash Scripts/build-macos.sh` on a Mac with the prerequisites above. It writes `.build/Inky-unsigned.ipa` using the example bundle ID `com.example.inky`. It omits the top-level cellular shortcut folder from the IPA and leaves your local shortcuts in place. The archive still needs signing before installation.
+
+To check that archive, run the following from the repository root. Use a separate output directory to keep the local report apart from published checksums.
+
+```sh
+python3 Scripts/verify-release.py --artifact .build/Inky-unsigned.ipa --output .build/archive-check
+```
+
+The verifier checks bundle IDs, versions, required extensions, architecture, licenses and common signing files. Review any archive separately for private build paths and configuration before sharing it.
+
 ## Checks
 
 Run the package tests and focused macOS checks from the repository root.
 
 ```sh
 swift test --jobs 2 --no-parallel
+python3 Scripts/test-package-unsigned.py
 bash Scripts/test-live.sh
 bash Scripts/test-live-png.sh
 bash Scripts/test-renderer.sh
 bash Scripts/test-sharing-attempt.sh
+bash Scripts/test-parallel-startup.sh
 bash Scripts/test-diagnostics.sh
 ```
 
