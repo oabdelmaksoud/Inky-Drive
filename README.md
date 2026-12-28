@@ -3,7 +3,7 @@
 </p>
 <h1 align="center">Inky</h1>
 <p align="center"><strong>Control your iPhone by voice, one verified step at a time.</strong></p>
-<p align="center">iOS 27+ &nbsp; · &nbsp; Swift &amp; SwiftUI &nbsp; · &nbsp; <a href="https://github.com/oabdelmaksoud/Inky-Drive/releases/tag/v0.30.0">Developer preview 0.30.0 · Build 173</a></p>
+<p align="center">iOS 27+ &nbsp; · &nbsp; Swift &amp; SwiftUI &nbsp; · &nbsp; <a href="CHANGELOG.md">Developer preview 0.30.0 · Build 181</a></p>
 <p align="center">
   <a href="docs/BUILD.md">Build for iPhone</a> &nbsp; · &nbsp;
   <a href="docs/INKY-TOOLS.md">Inky tools</a> &nbsp; · &nbsp;
@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/oabdelmaksoud/Inky-Drive/raw/refs/heads/main/releases/Inky-0.30.0-173-unsigned.ipa"><strong>Download unsigned IPA · Build 173</strong></a> &nbsp; · &nbsp;
+  <a href="https://github.com/oabdelmaksoud/Inky-Drive/raw/refs/heads/main/releases/Inky-0.30.0-181-unsigned.ipa"><strong>Download unsigned IPA · Build 181</strong></a> &nbsp; · &nbsp;
   <a href="releases/SHA256SUMS">SHA-256 checksum</a>
   <br><sub>Installation requires signing with an Apple Developer team that has Packet Tunnel access.</sub>
 </p>
@@ -38,7 +38,7 @@ The app runs on the iPhone after setup. A local VPN connects it to the phone’s
 
 Stop sharing before switching between ChatGPT and Muse. [Compare their controls and permissions](docs/cloud-and-control.md).
 
-## Voice sessions in build 173
+## Voice sessions
 
 - **Parallel startup.** Inky prepares the selected assistant while it connects to the phone and requests screen sharing. Approve the iOS prompt, then wait for **Listening** before speaking.
 - **Listening timeout.** Stop sharing, then open **Settings → Listening timeout** in either assistant. The setting applies to both. The default, **Never**, keeps sharing active through silence. Choose 1, 2, 5, 10, 15, 30 or 60 minutes to stop after inactivity.
@@ -53,6 +53,14 @@ Stop sharing before switching between ChatGPT and Muse. [Compare their controls 
 
 > [!IMPORTANT]
 > The screen can include notifications and private messages. Close sensitive apps first. Button recognition can miss icons or unfamiliar labels. Leave automatic approval off for unfamiliar tasks and stay present during testing. [Read the safety guide](docs/SECURITY.md).
+
+### Start ChatGPT with AssistiveTouch
+
+After phone setup, select ChatGPT and tap **Set up AssistiveTouch Long Press**. If you dismiss the tip, you can reopen it from **Settings → AssistiveTouch Long Press**.
+
+1. In Shortcuts, open the menu on **Start Inky**, choose **Use in New Shortcut** and save it as **Start Inky**. Skip this step if it’s already in All Shortcuts.
+2. Return to Inky and tap **Open AssistiveTouch settings**. Turn on AssistiveTouch, then choose **Long Press → Shortcuts → Start Inky → Done**. If Long Press already has a job, pick an unused gesture. You can keep the existing menu and single-tap action.
+3. Return to Inky, tap **Finish setup** and leave ChatGPT selected. Hold the floating button to start. Inky asks for permission on first use, and iOS asks you to approve each screen share.
 
 ## How Inky handles interruptions
 

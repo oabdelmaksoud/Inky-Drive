@@ -91,6 +91,8 @@ struct GlideHome: View {
     @State private var showAccessConfirmation = false
     @State private var login: Task<Void,Never>?
     @State private var settings = false
+    @State private var showAssistiveTouchSetup = false
+    @AppStorage("glide.assistiveTouchTipHidden") private var assistiveTouchTipHidden = false
     @State private var showSignInDetails = false
     @State private var showNotifications = false
     @State private var returnedFromSession = false
@@ -682,6 +684,28 @@ struct GlideHome: View {
         .overlay { RoundedRectangle(cornerRadius:26).strokeBorder(.white.opacity(0.5)).allowsHitTesting(false) }
     }
 
+    private var assistiveTouchTip: some View {
+        HStack(spacing: 4) {
+            Button {
+                showAssistiveTouchSetup = true
+                settings = true
+            } label: {
+                Label("Set up AssistiveTouch Long Press", systemImage: "hand.tap")
+                    .frame(minHeight: 44)
+            }
+            .accessibilityIdentifier("assistiveTouch.tip")
+            Button {
+                assistiveTouchTipHidden = true
+            } label: {
+                Image(systemName: "xmark").foregroundStyle(.secondary)
+                    .frame(width: 44, height: 44).contentShape(Rectangle())
+            }
+            .accessibilityLabel("Dismiss AssistiveTouch tip")
+            .accessibilityIdentifier("assistiveTouch.dismiss")
+        }
+        .font(.footnote)
+    }
+
     var body: some View {
         GeometryReader { geo in
             let compact = geo.size.height < 690 || textSize >= .xxLarge
@@ -942,6 +966,10 @@ struct GlideHome: View {
                             .padding(.top,18)
                     }
                 }
+                if !assistiveTouchTipHidden && canStartWithoutWiFi && reconnect == nil &&
+                    problem.isEmpty && live.issue == nil && !restoreFailed {
+                    assistiveTouchTip
+                }
                 Color.clear.frame(height:compact ? 12 : 30).accessibilityHidden(true)
             }.padding(.horizontal,24)
             if !live.active || offerSessionTest || choosingLogin || resumingSetup || connectedBeforeSetup || account.skydiveAccessDenied || account.needsAccessDecision || showVPNWarning || textSize.isAccessibilitySize || compact {
@@ -1081,13 +1109,16 @@ struct GlideHome: View {
             }.presentationDetents([.medium,.large])
         }
         .sheet(isPresented:$settings, onDismiss:{
+            showAssistiveTouchSetup = false
             guard guideAfterSettings else { return }
             guideAfterSettings = false
             guard !live.active, reconnect == nil else { return }
             pendingCellularStart = false
             sharingGuide = true
         }) {
-            SkydiveSettings(model:model,account:account,live:live,showGuide:{
+            SkydiveSettings(model:model,account:account,live:live,
+                            showAssistiveTouchSetup:$showAssistiveTouchSetup,
+                            assistiveTouchTipHidden:$assistiveTouchTipHidden,showGuide:{
                 guideAfterSettings = true
                 settings = false
             })
@@ -1224,6 +1255,8 @@ private struct SkydiveSettings: View {
     let model: ProbeModel
     let account: GlideAccount
     let live: GlideLive
+    @Binding var showAssistiveTouchSetup: Bool
+    @Binding var assistiveTouchTipHidden: Bool
     let showGuide: () -> Void
     @Environment(\.dismiss) private var dismiss
     @AppStorage("skydive.shareConsent.v2") private var shortcutConsent = false
@@ -1275,6 +1308,12 @@ private struct SkydiveSettings: View {
                     } label: {
                         settingLabel("Action Button", icon: "button.vertical.left.press", color: .indigo)
                     }
+                    Button { showAssistiveTouchSetup = true } label: {
+                        settingLabel("AssistiveTouch Long Press", icon: "hand.tap", color: .blue, disclosure: true)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(live.active)
+                    .accessibilityIdentifier("assistiveTouch.setup")
                     Button { destination = .usage } label: {
                         settingLabel("Usage & history", icon: "chart.bar.fill", color: .teal, disclosure: true)
                     }
@@ -1376,6 +1415,12 @@ private struct SkydiveSettings: View {
             }
             .settingsBackground()
             .navigationTitle("Settings")
+            .navigationDestination(isPresented: $showAssistiveTouchSetup) {
+                AssistiveTouchSetup {
+                    assistiveTouchTipHidden = true
+                    dismiss()
+                }
+            }
             .toolbar { Button("Done") { dismiss() } }
             .sheet(item:$destination) { item in
                 switch item {

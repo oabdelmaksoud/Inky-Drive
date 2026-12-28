@@ -1,5 +1,11 @@
 # Inky verification notes
 
+## Build 181 · AssistiveTouch setup
+
+The unsigned Release IPA passed the arm64, bundle ID, extension, version, license and checksum checks. The archive contains one discoverable **Start Inky** action and both AssistiveTouch setup entry points. All 385 Swift package tests passed, along with the packaging, setup, sharing, startup, diagnostics and rendering checks.
+
+On an iPhone running build 180, a long press on the floating button launched Inky with ChatGPT selected and displayed the first-use confirmation. The shortcut had been saved and assigned in iOS. The new build 181 setup screens have not been tested on a fresh iPhone installation.
+
 ## Build 173 · ChatGPT and Muse
 
 On an iPhone 15 Pro Max over Wi-Fi, both assistants answered the same spoken question twice, including one run after relaunching Inky. The tests stopped each session and checked that Inky returned to idle. All four runs started assistant preparation before phone setup and screen sharing finished.
