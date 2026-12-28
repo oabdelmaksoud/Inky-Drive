@@ -13,11 +13,11 @@
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/chatgpt.png" width="29%" alt="ChatGPT speaking an answer with pause and stop controls">
+  <a href="docs/screenshots/chatgpt-home.png"><img src="docs/screenshots/chatgpt-home.png" width="32%" alt="ChatGPT home with Start sharing and voice controls"></a>
   &nbsp;
-  <img src="docs/screenshots/muse.png" width="29%" alt="Muse ready to start a Quiet session">
+  <a href="docs/screenshots/muse-home.png"><img src="docs/screenshots/muse-home.png" width="32%" alt="Muse home with Call and Quiet modes"></a>
 </p>
-<p align="center"><sub>Captured on iPhone · Builds 133 and 138 · <a href="docs/screenshots/README.md">See the full gallery</a></sub></p>
+<p align="center"><sub>Captured on iPhone 15 Pro Max · Build 173 · <a href="docs/screenshots/README.md">See settings and listening timeout</a></sub></p>
 
 Say **“Open Settings, scroll down twice, then scroll back up twice.”** Inky opens the app, checks what changed on screen and uses the new view for the next step. You can pause or stop sharing from Inky.
 
