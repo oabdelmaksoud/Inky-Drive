@@ -1,6 +1,6 @@
 # Changelog
 
-## Inky 0.30.0 · Build 181 · Developer preview
+## [Inky 0.30.0 · Build 181](https://github.com/oabdelmaksoud/Inky-Drive/releases/tag/v0.30.0-build-181) · Developer preview
 
 - Added optional [AssistiveTouch Long Press setup](README.md#start-chatgpt-with-assistivetouch) to the ChatGPT home screen and Settings.
 - The guide opens Inky’s actions in Shortcuts and links to AssistiveTouch settings. You choose the gesture on your iPhone and approve each screen share in iOS.

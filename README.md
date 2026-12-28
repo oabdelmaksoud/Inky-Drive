@@ -3,7 +3,7 @@
 </p>
 <h1 align="center">Inky</h1>
 <p align="center"><strong>Control your iPhone by voice, one verified step at a time.</strong></p>
-<p align="center">iOS 27+ &nbsp; · &nbsp; Swift &amp; SwiftUI &nbsp; · &nbsp; <a href="CHANGELOG.md">Developer preview 0.30.0 · Build 181</a></p>
+<p align="center">iOS 27+ &nbsp; · &nbsp; Swift &amp; SwiftUI &nbsp; · &nbsp; <a href="https://github.com/oabdelmaksoud/Inky-Drive/releases/tag/v0.30.0-build-181">Developer preview 0.30.0 · Build 181</a></p>
 <p align="center">
   <a href="docs/BUILD.md">Build for iPhone</a> &nbsp; · &nbsp;
   <a href="docs/INKY-TOOLS.md">Inky tools</a> &nbsp; · &nbsp;
@@ -13,10 +13,13 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/oabdelmaksoud/Inky-Drive/raw/refs/heads/main/releases/Inky-0.30.0-181-unsigned.ipa"><strong>Download unsigned IPA · Build 181</strong></a> &nbsp; · &nbsp;
-  <a href="releases/SHA256SUMS">SHA-256 checksum</a>
+  <a href="https://github.com/oabdelmaksoud/Inky-Drive/releases/download/v0.30.0-build-181/Inky-0.30.0-181-unsigned.ipa"><strong>Download unsigned IPA · Build 181</strong></a> &nbsp; · &nbsp;
+  <a href="https://github.com/oabdelmaksoud/Inky-Drive/releases/download/v0.30.0-build-181/SHA256SUMS">SHA-256 checksum</a> &nbsp; · &nbsp;
+  <a href="CHANGELOG.md">Changelog</a>
   <br><sub>Installation requires signing with an Apple Developer team that has Packet Tunnel access.</sub>
 </p>
+
+**New in build 181** — [Start ChatGPT with AssistiveTouch](#start-chatgpt-with-assistivetouch). Inky guides you through assigning **Start Inky** to a long press on the floating button. You can keep your existing single-tap menu.
 
 <p align="center">
   <a href="docs/screenshots/chatgpt-home.png"><img src="docs/screenshots/chatgpt-home.png" width="32%" alt="ChatGPT home with Start sharing and voice controls"></a>
