@@ -3,7 +3,7 @@
 </p>
 <h1 align="center">Inky</h1>
 <p align="center"><strong>Control your iPhone by voice, one verified step at a time.</strong></p>
-<p align="center">iOS 27+ &nbsp; · &nbsp; Swift &amp; SwiftUI &nbsp; · &nbsp; Developer preview</p>
+<p align="center">iOS 27+ &nbsp; · &nbsp; Swift &amp; SwiftUI &nbsp; · &nbsp; <a href="https://github.com/oabdelmaksoud/Inky-Drive/releases/tag/v0.30.0">Developer preview 0.30.0 · Build 173</a></p>
 <p align="center">
   <a href="docs/BUILD.md">Build for iPhone</a> &nbsp; · &nbsp;
   <a href="docs/INKY-TOOLS.md">Inky tools</a> &nbsp; · &nbsp;
@@ -31,6 +31,12 @@ The app runs on the iPhone after setup. A local VPN connects it to the phone’s
 | **Muse** | Voice calls or Quiet mode with a paired Muse | Speech or messages and requested screen content |
 
 Stop sharing before switching between ChatGPT and Muse. [Compare their controls and permissions](docs/cloud-and-control.md).
+
+## Voice sessions in build 173
+
+- **Parallel startup.** Inky prepares the selected assistant while it connects to the phone and requests screen sharing. Approve the iOS prompt, then wait for **Listening** before speaking.
+- **Listening timeout.** Stop sharing, then open **Settings → Listening timeout** in either assistant. The setting applies to both. The default, **Never**, keeps sharing active through silence. Choose 1, 2, 5, 10, 15, 30 or 60 minutes to stop after inactivity.
+- **Media playback.** When Inky detects other audio, it silences spoken replies and keeps listening for commands. Once playback stops, the next reply follows your usual voice setting.
 
 ## Try it on your phone
 

@@ -1,6 +1,15 @@
 # Changelog
 
-## Inky 0.30.0 · Build 144 · Unreleased
+## [Inky 0.30.0 · Build 173](https://github.com/oabdelmaksoud/Inky-Drive/releases/tag/v0.30.0) · Developer preview
+
+- ChatGPT and Muse now prepare their connections in parallel with phone setup and the iOS screen sharing prompt. Phone control waits for approval and a fresh connection.
+- Both assistants share a **Listening timeout** setting. It defaults to **Never**. Timed options range from one minute to one hour.
+- Voice sessions keep listening while Inky detects other media. Spoken replies stay quiet during playback and follow the saved preference on the next reply.
+- The assistant picker now offers ChatGPT and Muse. Each has separate **Allow sending, buying and deleting** and **Extreme** switches. Extreme defaults to off.
+
+On an iPhone 15 Pro Max over Wi-Fi, both assistants answered the same spoken question twice, including once after relaunch. The sharing prompt appeared in about 1.5 seconds. Time to **Listening** varied from about 10 to 12 seconds, including iOS confirmation and test automation.
+
+## Inky 0.30.0 · Build 144 · Earlier preview
 
 - Added the selected provider’s transaction permission to the main screen. Settings and the home screen use the same preference.
 - Improved screen recovery with bounded frame encoding, separate motion checks for taps and scrolling, and counters for touch readiness gaps.
