@@ -7,17 +7,17 @@
 <p align="center">
   <a href="https://github.com/oabdelmaksoud/Inky-Drive/blob/v0.30.0/docs/BUILD.md">Build for iPhone</a> &nbsp; · &nbsp;
   <a href="https://github.com/oabdelmaksoud/Inky-Drive/blob/v0.30.0/docs/INKY-TOOLS.md">Inky tools</a> &nbsp; · &nbsp;
-  <a href="https://github.com/oabdelmaksoud/Inky-Drive/blob/v0.30.0/docs/screenshots/README.md">Screenshots</a> &nbsp; · &nbsp;
+  <a href="docs/screenshots/README.md">Screenshots</a> &nbsp; · &nbsp;
   <a href="https://github.com/oabdelmaksoud/Inky-Drive/blob/v0.30.0/docs/cloud-and-control.md">Assistants</a> &nbsp; · &nbsp;
   <a href="https://github.com/oabdelmaksoud/Inky-Drive/blob/v0.30.0/docs/SECURITY.md">Privacy &amp; safety</a>
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/chatgpt.png" width="29%" alt="ChatGPT speaking an answer with pause and stop controls">
+  <a href="docs/screenshots/chatgpt-home.png"><img src="docs/screenshots/chatgpt-home.png" width="32%" alt="ChatGPT home with Start sharing and voice controls"></a>
   &nbsp;
-  <img src="docs/screenshots/muse.png" width="29%" alt="Muse ready to start a Quiet session">
+  <a href="docs/screenshots/muse-home.png"><img src="docs/screenshots/muse-home.png" width="32%" alt="Muse home with Call and Quiet modes"></a>
 </p>
-<p align="center"><sub>Captured on iPhone · Builds 133 and 138 · <a href="https://github.com/oabdelmaksoud/Inky-Drive/blob/v0.30.0/docs/screenshots/README.md">See the full gallery</a></sub></p>
+<p align="center"><sub>Captured on iPhone 15 Pro Max · Build 173 · <a href="docs/screenshots/README.md">See settings and listening timeout</a></sub></p>
 
 > **Building Inky?** Start with the [build 173 source](https://github.com/oabdelmaksoud/Inky-Drive/tree/v0.30.0). The default branch still contains the earlier build 144 app.
 

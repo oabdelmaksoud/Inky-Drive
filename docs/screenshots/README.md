@@ -1,33 +1,23 @@
 # Inky on iPhone
 
-[Overview](../../README.md) · [Build guide](../BUILD.md) · [Provider settings](../cloud-and-control.md)
+[Overview](../../README.md) · [Build 173 release](https://github.com/oabdelmaksoud/Inky-Drive/releases/tag/v0.30.0) · [Assistant settings](https://github.com/oabdelmaksoud/Inky-Drive/blob/v0.30.0/docs/cloud-and-control.md)
 
-These are captures from physical iPhone tests. The build numbers identify the interface shown. Build 144 also exposes the provider’s transaction switch on the home screen.
+Captured on an iPhone 15 Pro Max running **Inky 0.30.0 · Build 173**. Select an image to see it at full resolution.
 
-## From setup to sharing
+## Before sharing
 
-| Local VPN setup · 128 | On this iPhone · 133 | ChatGPT reply · 133 |
-| :---: | :---: | :---: |
-| ![Review the local VPN before connecting](setup.png) | ![Choose local processing from the wand](on-device.png) | ![Pause or stop a spoken answer](chatgpt.png) |
+Choose **ChatGPT** or **Muse** at the top of the screen. With Muse, choose **Call** for spoken answers or **Quiet** for silent replies.
 
-## A voice command in Calculator
-
-“Open Calculator, clear it and enter 836.” In the build 138 test, Muse opened the app and entered the requested digits. The left image shows the test device’s automatic approval setting.
-
-<p align="center">
-  <img src="muse.png" width="36%" alt="Muse in Quiet mode with automatic approval enabled">
-  &nbsp; &nbsp;
-  <img src="calculator.png" width="36%" alt="Calculator displaying 836 while screen sharing is active">
-</p>
-
-The compact Dynamic Island shows the Muse character during sharing. This detail comes from build 133.
-
-<p align="center"><img src="island.png" width="65%" alt="Muse character and screen recording indicator in the Dynamic Island"></p>
-
-## Provider permissions
-
-These read-only settings previews from build 140 show the difference between allowing cloud requests and authorizing actions. The OpenRouter example has no saved key, so its action controls are disabled.
-
-| ChatGPT · Protection | OpenRouter · API access |
+| ChatGPT | Muse |
 | :---: | :---: |
-| <img src="protection.png" width="300" alt="ChatGPT label protection switch"> | <img src="openrouter.png" width="300" alt="OpenRouter key and separate action permissions"> |
+| [![ChatGPT selected with Start sharing, Allow, Extreme and Speak replies controls](chatgpt-home.png)](chatgpt-home.png) | [![Muse selected with Call and Quiet modes above Start sharing](muse-home.png)](muse-home.png) |
+
+The switches show the test phone’s preferences. **Extreme** starts off by default. Leave it off for routine use. It lets more actions run without prompting.
+
+## Settings and listening timeout
+
+Stop sharing, then tap the gear to change settings. Each assistant has its own action permissions. **Listening timeout** applies to both. With **Never** selected, silence alone won’t end a session. Tap **Stop** when you’re done.
+
+| ChatGPT settings | Muse settings | Listening timeout |
+| :---: | :---: | :---: |
+| [![ChatGPT settings with phone control, listening timeout and device checks](chatgpt-settings.png)](chatgpt-settings.png) | [![Muse settings with answer style, listening timeout and action permissions](muse-settings.png)](muse-settings.png) | [![Listening timeout menu with Never selected and seven intervals from one minute to one hour](listening-timeout.png)](listening-timeout.png) |
